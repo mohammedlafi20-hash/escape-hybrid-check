@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>فاحص فورد إسكيب الهجينة 2007 — اختبار الاتصال</title>
+  <meta
+    name="description"
+    content="صفحة اختبار اتصال للقراءة فقط لسيارة فورد إسكيب الهجينة (2005-2008) عبر قطعة KONNWEI KW906 ومتصفح Bluefy على الآيفون."
+  />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="./index.css" />
+</head>
+<body>
+  <div class="safety-strip" role="alert">
+    <div class="safety-strip-inner">
+      <div class="safety-strip-title">تنبيه سلامة إلزامي — السيارة مسجّل عليها عطل هايبرد سابق (P0A1F / P0AA7)</div>
+      <div class="safety-strip-text">
+        الفحص والسيارة واقفة تماماً في وضع P مع رفع فرامل اليد وفي مكان مفتوح فقط. هذه الصفحة للقراءة فقط ولا تمسح أي كود.
+      </div>
+    </div>
+  </div>
+
+  <main class="container">
+    <header class="page-header">
+      <div class="header-top">
+        <h1>فاحص فورد إسكيب الهجينة (2007)</h1>
+        <span class="version-tag">المرحلة 1: اختبار الاتصال v0.1</span>
+      </div>
+      <p class="subtitle">
+        اختبار اتصال قطعة KONNWEI KW906 بالآيفون عبر متصفح Bluefy وفحص استجابة كمبيوترات السيارة (قراءة فقط).
+      </p>
+    </header>
+
+    <section class="card" aria-labelledby="sec-connect-title">
+      <div class="card-title-row">
+        <h2 id="sec-connect-title">1. خطوات الاتصال من الآيفون</h2>
+        <span id="conn-status-badge" class="status-badge">بانتظار الفحص</span>
+      </div>
+
+      <div id="env-banner" class="env-banner">جاري التحقق من دعم البلوتوث في المتصفح...</div>
+
+      <ol class="steps-list">
+        <li>افتح هذا الرابط داخل متصفح <strong>Bluefy – Web BLE Browser</strong> على الآيفون (لا تقرن القطعة من إعدادات بلوتوث الهاتف).</li>
+        <li>أوصل قطعة <strong>KW906</strong> في منفذ OBD، وتأكد أن زر التشغيل في القطعة مضاء، والسويتش في وضع <strong>ON</strong> أو <strong>READY</strong> والسيارة في <strong>P</strong>.</li>
+        <li>اضغط <strong>«اتصال بقطعة KW906 وفحص الوحدات»</strong> واختر اسم القطعة (<strong>KONNWEI</strong>) من القائمة، وأبقِ الشاشة مضاءة حتى ينتهي الفحص.</li>
+      </ol>
+
+      <div class="button-group">
+        <button id="btn-connect-ble" type="button" class="btn btn-primary">
+          اتصال بقطعة KW906 وفحص الوحدات (قراءة فقط)
+        </button>
+        <button id="btn-run-sim" type="button" class="btn btn-secondary">
+          تجربة بالمحاكي (بردود سيارتك المسجلة — بدون بلوتوث)
+        </button>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="sec-adapter-title">
+      <h2 id="sec-adapter-title">2. معلومات القطعة والبروتوكول</h2>
+      <div class="kv-grid">
+        <div class="kv-item">
+          <span class="kv-label">القطعة المتصلة (ATI)</span>
+          <span id="kv-adapter" class="kv-value unknown">غير مقروء</span>
+        </div>
+        <div class="kv-item">
+          <span class="kv-label">فولتية منفذ OBD (ATRV)</span>
+          <span id="kv-port-v" class="kv-value unknown">غير مقروء</span>
+        </div>
+        <div class="kv-item">
+          <span class="kv-label">بروتوكول الاتصال (ATDP)</span>
+          <span id="kv-protocol" class="kv-value unknown">غير مقروء</span>
+        </div>
+        <div class="kv-item">
+          <span class="kv-label">التحقق من طراز السيارة</span>
+          <span id="kv-car-id" class="kv-value unknown">غير مقروء</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="sec-ecus-title">
+      <h2 id="sec-ecus-title">3. استجابة كمبيوترات السيارة الأربع</h2>
+      <div id="ecu-list" class="ecu-list"></div>
+      <p class="note-text">
+        ملاحظة: استجابة الوحدة هنا تعني نجاح الاتصال بها فقط، ولا تعني خلوّها من الأعطال. أي قيمة لا تصل تُسجَّل «غير مقروء».
+      </p>
+    </section>
+
+    <section class="card" aria-labelledby="sec-readings-title">
+      <h2 id="sec-readings-title">4. عيّنة قراءات أولية (والسيارة واقفة)</h2>
+      <div class="readings-table-wrap">
+        <table class="readings-table">
+          <thead>
+            <tr>
+              <th>البيان</th>
+              <th>الوحدة / الطلب</th>
+              <th>القراءة</th>
+            </tr>
+          </thead>
+          <tbody id="readings-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="sec-log-title">
+      <div class="card-title-row">
+        <h2 id="sec-log-title">5. سجل الاتصال التقني ومشاركة النتيجة</h2>
+      </div>
+      <p class="note-text">
+        بعد التجربة في السيارة، اضغط «نسخ تقرير الاختبار» والصقه لي في المحادثة (يُحجب رقم الشاصي تلقائياً حفاظاً على خصوصيتك).
+      </p>
+      <div class="button-row">
+        <button id="btn-copy-report" type="button" class="btn btn-primary">
+          نسخ تقرير الاختبار
+        </button>
+        <button id="btn-download-report" type="button" class="btn btn-secondary">
+          تنزيل التقرير كملف نصي
+        </button>
+      </div>
+      <div id="toast-msg" class="toast-msg" aria-live="polite"></div>
+      <pre id="log-output" class="log-box">السجل جاهز. اضغط زر الاتصال أو زر المحاكي لبدء الاختبار.</pre>
+    </section>
+  </main>
+
+  <script src="./app.js"></script>
+</body>
+</html>

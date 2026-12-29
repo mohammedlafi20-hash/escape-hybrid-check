@@ -1,2 +1,6 @@
-# escape-hybrid-check
-Read-only OBD-II Web Bluetooth diagnostic tool for 2005-2008 Ford Escape Hybrid
+# فاحص فورد إسكيب الهجينة (2005–2008)
+
+أداة ويب عربية (**للقراءة فقط**) لفحص سيارة **فورد إسكيب الهجينة (2005–2008)** عبر قطعة **KONNWEI KW906 (BLE)** من هاتف **iPhone** باستخدام متصفح **Bluefy – Web BLE Browser** المجاني، أو من الحاسوب عبر متصفح Chrome / Edge.
+
+- **الرابط المباشر:** `https://mohammedlafi20-hash.github.io/escape-hybrid-check/`
+- **السلامة:** التطبيق محمي بحارس قراءة فقط (`Read-Only Guard`) يمنع برمجياً إرسال أي أوامر مسح أعطال أو كتابة.
