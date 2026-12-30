@@ -3,130 +3,356 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>فاحص فورد إسكيب الهجينة 2007 — اختبار الاتصال</title>
+  <title>كراجي — فاحص فورد إسكيب الهجينة (2005-2008)</title>
   <meta
     name="description"
-    content="صفحة اختبار اتصال للقراءة فقط لسيارة فورد إسكيب الهجينة (2005-2008) عبر قطعة KONNWEI KW906 ومتصفح Bluefy على الآيفون."
+    content="تطبيق كراجي العربي لفحص سيارة فورد إسكيب الهجينة (2005-2008) عبر قطعة KONNWEI KW906 ومتصفح Bluefy على الآيفون."
   />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
-    href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap"
+    href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&display=swap"
     rel="stylesheet"
   />
   <link rel="stylesheet" href="./index.css" />
 </head>
 <body>
-  <div class="safety-strip" role="alert">
-    <div class="safety-strip-inner">
-      <div class="safety-strip-title">تنبيه سلامة إلزامي — السيارة مسجّل عليها عطل هايبرد سابق (P0A1F / P0AA7)</div>
-      <div class="safety-strip-text">
-        الفحص والسيارة واقفة تماماً في وضع P مع رفع فرامل اليد وفي مكان مفتوح فقط. هذه الصفحة للقراءة فقط ولا تمسح أي كود.
-      </div>
+  <!-- شريط التحذير الخطير المحفوظ لكل سيارة (يظهر في كل الصفحات ولا يزول إلا بعد الإصلاح) -->
+  <div id="persistent-warning-bar" class="persistent-warning-bar" role="alert">
+    <div class="persistent-warning-inner">
+      <span id="persistent-warning-text">
+        تحذير سلامة: السيارة مسجّل عليها عطل هايبرد سابق (P0A1F / P0AA7). الفحص والسيارة واقفة في P فقط — وضع القراءة فقط.
+      </span>
     </div>
   </div>
 
+  <!-- الشريط العلوي مع زر المزيد -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="app-brand">
+        <h1>كراجي — فورد إسكيب الهجينة</h1>
+        <span class="app-brand-sub">إصدار v0.2 (قراءة فقط — بدون إيموجي)</span>
+      </div>
+      <div class="topbar-actions">
+        <span id="conn-badge" class="status-badge">غير متصل</span>
+        <button id="btn-more" type="button" class="more-btn" aria-label="المزيد">المزيد ...</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- شريط حالة العملية الجارية -->
+  <div id="progress-banner" class="progress-banner hidden" aria-live="polite">
+    <div id="progress-text" class="progress-banner-inner">جاري الفحص...</div>
+  </div>
+
   <main class="container">
-    <header class="page-header">
-      <div class="header-top">
-        <h1>فاحص فورد إسكيب الهجينة (2007)</h1>
-        <span class="version-tag">المرحلة 1: اختبار الاتصال v0.1</span>
+    <!-- ==================== التبويب 1: الرئيسية ==================== -->
+    <section id="tab-home" class="tab-panel" aria-label="الرئيسية">
+      <article id="home-verdict-card" class="card verdict-card neutral">
+        <span id="verdict-tag" class="verdict-tag">لم تُفحص بعد</span>
+        <h2 id="verdict-head" class="verdict-head">ما حالة السيارة الآن؟</h2>
+        <p id="verdict-body" class="verdict-body">
+          والسيارة واقفة تماماً في وضع P مع رفع فرامل اليد، اتصل بقطعة KONNWEI ثم اضغط «افحص السيارة الآن» لقراءة الكمبيوترات الأربع وبطارية الهايبرد وإصدار الخلاصة.
+        </p>
+      </article>
+
+      <section class="card">
+        <div class="card-header">
+          <h2>الاتصال والفحص السريع</h2>
+          <span id="car-id-chip" class="status-badge">فورد إسكيب 2007 هجينة</span>
+        </div>
+
+        <div id="env-notice" class="muted-note"></div>
+
+        <!-- أزرار قبل الاتصال -->
+        <div id="connect-controls" class="button-stack">
+          <button id="btn-connect-konnwei" type="button" class="btn btn-primary">
+            اتصال مباشر بقطعة KONNWEI
+          </button>
+          <div class="button-row">
+            <button id="btn-connect-all" type="button" class="btn btn-secondary btn-sm">
+              بحث عن كل أجهزة البلوتوث
+            </button>
+            <button id="btn-quick-sim" type="button" class="btn btn-secondary btn-sm">
+              تشغيل المحاكي (بدون سيارة)
+            </button>
+          </div>
+        </div>
+
+        <!-- أزرار بعد الاتصال -->
+        <div id="scan-controls" class="button-stack hidden">
+          <button id="btn-check-car" type="button" class="btn btn-primary">
+            افحص السيارة الآن (شامل: أعطال + بطارية + خلاصة)
+          </button>
+          <div class="button-row">
+            <button id="btn-full-read" type="button" class="btn btn-secondary">
+              قراءة كاملة وحفظها على الهاتف
+            </button>
+            <button id="btn-disconnect" type="button" class="btn btn-danger-outline btn-sm">
+              قطع الاتصال
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ملاحظات السائق -->
+      <section class="card">
+        <h2>ما لاحظته على السيارة (يُؤخذ في الخلاصة التشخيصية)</h2>
+        <div class="check-list">
+          <label class="check-row">
+            <input type="checkbox" id="chk-stop-seen" />
+            <span>ظهر تحذير Stop safely now أو المثلث الأحمر أو ضعف/انطفاء مفاجئ</span>
+          </label>
+          <label class="check-row">
+            <input type="checkbox" id="chk-brake-seen" />
+            <span>أضاءت لمبة BRAKE الحمراء أو تغير ملمس دواسة الفرامل</span>
+          </label>
+          <label class="check-row">
+            <input type="checkbox" id="chk-batt12-seen" />
+            <span>تم تبديل أو فصل بطارية 12V الصغيرة خلال الأسابيع الماضية</span>
+          </label>
+          <label class="check-row">
+            <input type="checkbox" id="chk-crash-seen" />
+            <span>بدأ العطل بعد صدمة أو مطب قوي أو إصلاح هيكل</span>
+          </label>
+        </div>
+      </section>
+
+      <!-- التحذيرات الخطيرة المحفوظة للسيارة -->
+      <section id="saved-warnings-card" class="card hidden">
+        <div class="card-header">
+          <h2>تحذيرات خطيرة محفوظة لهذه السيارة</h2>
+          <button id="btn-mark-repaired" type="button" class="btn btn-danger-outline btn-sm">
+            تم إصلاحها في الكراج
+          </button>
+        </div>
+        <p class="muted-note">
+          تبقى هذه التحذيرات محفوظة حتى بعد فصل القطعة أو مسح الأكواد بجهاز آخر، ولا تزول إلا بتأكيد إصلاحها فعلياً.
+        </p>
+        <ul id="saved-warnings-list" class="note-list"></ul>
+      </section>
+    </section>
+
+    <!-- ==================== التبويب 2: فحص السيارة ==================== -->
+    <section id="tab-check" class="tab-panel hidden" aria-label="فحص السيارة">
+      <nav class="subtabs" aria-label="أقسام فحص السيارة">
+        <button type="button" class="subtab-btn active" data-subtab="wrong">ما العطل؟</button>
+        <button type="button" class="subtab-btn" data-subtab="codes">الأعطال</button>
+        <button type="button" class="subtab-btn" data-subtab="battery">البطارية والتبريد</button>
+        <button type="button" class="subtab-btn" data-subtab="selftest">الفحص الذاتي</button>
+        <button type="button" class="subtab-btn" data-subtab="fullread">القراءة الكاملة</button>
+      </nav>
+
+      <!-- القسم الفرعي أ: ما العطل؟ -->
+      <div id="subtab-wrong" class="tab-panel">
+        <section class="card">
+          <div class="card-header">
+            <h2>ما العطل؟ (الخلاصة التشخيصية المرتبة بالأخطر)</h2>
+            <button id="btn-rescan-wrong" type="button" class="btn btn-secondary btn-sm">تحديث الفحص</button>
+          </div>
+          <div id="since-clear-line" class="muted-note"></div>
+          <div id="findings-container" class="button-stack">
+            <p class="muted-note">لم يُجرَ فحص بعد في هذه الجلسة. اضغط «افحص السيارة الآن» من الرئيسية أو «تحديث الفحص».</p>
+          </div>
+        </section>
+
+        <section id="freeze-frame-card" class="card hidden">
+          <h2>اللقطة المجمدة عند تسجيل العطل (Freeze Frame)</h2>
+          <div id="freeze-frame-body" class="muted-note"></div>
+        </section>
       </div>
-      <p class="subtitle">
-        اختبار اتصال قطعة KONNWEI KW906 بالآيفون عبر متصفح Bluefy وفحص استجابة كمبيوترات السيارة (قراءة فقط).
-      </p>
-    </header>
 
-    <section class="card" aria-labelledby="sec-connect-title">
-      <div class="card-title-row">
-        <h2 id="sec-connect-title">1. خطوات الاتصال من الآيفون</h2>
-        <span id="conn-status-badge" class="status-badge">بانتظار الفحص</span>
+      <!-- القسم الفرعي ب: الأعطال -->
+      <div id="subtab-codes" class="tab-panel hidden">
+        <section class="card">
+          <div class="card-header">
+            <h2>أكواد الأعطال (القياسية + قائمة فورد الخاصة 1800FF00)</h2>
+            <button id="btn-copy-mechanic" type="button" class="btn btn-primary btn-sm">
+              نسخ تقرير الميكانيكي
+            </button>
+          </div>
+          <div id="mechanic-toast" class="toast-line" aria-live="polite"></div>
+          <div id="codes-container" class="button-stack">
+            <p class="muted-note">اضغط «افحص السيارة الآن» لقراءة الأعطال من الوحدات الأربع (7E0, 7E1, 745, 760).</p>
+          </div>
+          <div id="combined-advice-box" class="hidden">
+            <h3>كيف ترتبط هذه الأكواد ببعضها؟</h3>
+            <ul id="combined-advice-list" class="note-list"></ul>
+          </div>
+          <p class="muted-note">
+            ملاحظة: الأرقام المالية بالدينار الأردني تقديرات تقريبية للاسترشاد فقط. لا يشمل الفحص وحدات الشبكة الثانية (الوسائد الهوائية والعدادات).
+          </p>
+        </section>
       </div>
 
-      <div id="env-banner" class="env-banner">جاري التحقق من دعم البلوتوث في المتصفح...</div>
+      <!-- القسم الفرعي ج: بطارية الهايبرد والتبريد -->
+      <div id="subtab-battery" class="tab-panel hidden">
+        <section class="card">
+          <div class="card-header">
+            <h2>قراءات بطارية الهايبرد والتبريد والمحرك</h2>
+            <button id="btn-refresh-battery" type="button" class="btn btn-secondary btn-sm">تحديث القراءات</button>
+          </div>
+          <div id="battery-grid" class="kv-grid"></div>
+        </section>
 
-      <ol class="steps-list">
-        <li>افتح هذا الرابط داخل متصفح <strong>Bluefy – Web BLE Browser</strong> على الآيفون (لا تقرن القطعة من إعدادات بلوتوث الهاتف).</li>
-        <li>أوصل قطعة <strong>KW906</strong> في منفذ OBD، وتأكد أن زر التشغيل في القطعة مضاء، والسويتش في وضع <strong>ON</strong> أو <strong>READY</strong> والسيارة في <strong>P</strong>.</li>
-        <li>اضغط <strong>«اتصال بقطعة KW906 وفحص الوحدات»</strong> واختر اسم القطعة (<strong>KONNWEI</strong>) من القائمة، وأبقِ الشاشة مضاءة حتى ينتهي الفحص.</li>
-      </ol>
+        <section class="card">
+          <h2>ملاحظات بطارية الهايبرد والتبريد</h2>
+          <ul id="battery-notes-list" class="note-list">
+            <li class="muted-note">اقرأ بيانات السيارة أولاً لعرض التقييم الإرشادي.</li>
+          </ul>
+        </section>
+      </div>
 
-      <div class="button-group">
-        <button id="btn-connect-ble" type="button" class="btn btn-primary">
-          اتصال بقطعة KW906 وفحص الوحدات (قراءة فقط)
-        </button>
-        <button id="btn-run-sim" type="button" class="btn btn-secondary">
-          تجربة بالمحاكي (بردود سيارتك المسجلة — بدون بلوتوث)
-        </button>
+      <!-- القسم الفرعي د: الفحص الذاتي والجاهزية -->
+      <div id="subtab-selftest" class="tab-panel hidden">
+        <section class="card">
+          <h2>مراقبات الجاهزية ولمبة المحرك (Readiness)</h2>
+          <div id="readiness-summary" class="muted-note">لم تُقرأ الجاهزية بعد.</div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>المراقب</th>
+                  <th>الحالة</th>
+                </tr>
+              </thead>
+              <tbody id="readiness-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="card">
+          <h2>اختبارات القطع الذاتية (Mode 06)</h2>
+          <p class="muted-note">
+            القيم بوحدات كمبيوتر السيارة الداخلية؛ المعوّل على مقارنة القيمة بالنطاق المسموح (القيم الصفرية تعني لم يُختبر بعد).
+          </p>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>الاختبار</th>
+                  <th>القيمة</th>
+                  <th>المسموح</th>
+                  <th>النتيجة</th>
+                </tr>
+              </thead>
+              <tbody id="mode06-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+
+      <!-- القسم الفرعي هـ: القراءة الكاملة -->
+      <div id="subtab-fullread" class="tab-panel hidden">
+        <section class="card">
+          <div class="card-header">
+            <h2>القراءة الكاملة المحفوظة ومشاركتها</h2>
+            <button id="btn-run-fullread-2" type="button" class="btn btn-primary btn-sm">
+              إجراء قراءة كاملة جديدة
+            </button>
+          </div>
+          <p class="muted-note">
+            تُحفظ كل قراءة كاملة تلقائياً على الهاتف قبل التصدير (ويُحجب رقم الشاصي VIN حفاظاً على الخصوصية).
+          </p>
+          <div class="button-row">
+            <button id="btn-share-fullread" type="button" class="btn btn-primary">
+              مشاركة القراءة الكاملة
+            </button>
+            <button id="btn-copy-fullread" type="button" class="btn btn-secondary">
+              نسخ التقرير والردود الخام
+            </button>
+            <button id="btn-download-fullread" type="button" class="btn btn-secondary">
+              تنزيل كملف نصي
+            </button>
+          </div>
+          <div id="fullread-toast" class="toast-line" aria-live="polite"></div>
+          <pre id="fullread-preview" class="report-box">لا توجد قراءة كاملة في هذه الجلسة بعد.</pre>
+        </section>
       </div>
     </section>
 
-    <section class="card" aria-labelledby="sec-adapter-title">
-      <h2 id="sec-adapter-title">2. معلومات القطعة والبروتوكول</h2>
-      <div class="kv-grid">
-        <div class="kv-item">
-          <span class="kv-label">القطعة المتصلة (ATI)</span>
-          <span id="kv-adapter" class="kv-value unknown">غير مقروء</span>
-        </div>
-        <div class="kv-item">
-          <span class="kv-label">فولتية منفذ OBD (ATRV)</span>
-          <span id="kv-port-v" class="kv-value unknown">غير مقروء</span>
-        </div>
-        <div class="kv-item">
-          <span class="kv-label">بروتوكول الاتصال (ATDP)</span>
-          <span id="kv-protocol" class="kv-value unknown">غير مقروء</span>
-        </div>
-        <div class="kv-item">
-          <span class="kv-label">التحقق من طراز السيارة</span>
-          <span id="kv-car-id" class="kv-value unknown">غير مقروء</span>
-        </div>
-      </div>
+    <!-- ==================== التبويب 3: الحساسات ==================== -->
+    <section id="tab-sensors" class="tab-panel hidden" aria-label="الحساسات">
+      <section class="card">
+        <h2>شاشة الحساسات الحية ونطاقاتها المرجعية</h2>
+        <p class="muted-note">
+          تُبنى هذه الشاشة في الخطوة التالية مباشرة (الإصدار v0.3) وفق قاعدة كراجي: عرض قراءة كل حساس في إسكيب الهجينة بجانب نطاقه المرجعي الموثق من فورد والشرط الذي يصح فيه (والسيارة واقفة فقط، دون أحكام «سليم/تالف» مضللة).
+        </p>
+      </section>
     </section>
 
-    <section class="card" aria-labelledby="sec-ecus-title">
-      <h2 id="sec-ecus-title">3. استجابة كمبيوترات السيارة الأربع</h2>
-      <div id="ecu-list" class="ecu-list"></div>
-      <p class="note-text">
-        ملاحظة: استجابة الوحدة هنا تعني نجاح الاتصال بها فقط، ولا تعني خلوّها من الأعطال. أي قيمة لا تصل تُسجَّل «غير مقروء».
-      </p>
+    <!-- ==================== التبويب 4: المصاريف والوقود ==================== -->
+    <section id="tab-costs" class="tab-panel hidden" aria-label="المصاريف">
+      <section class="card">
+        <h2>سجل المصاريف والوقود وتذكير الزيت (بالدينار الأردني)</h2>
+        <p class="muted-note">
+          تُبنى هذه الشاشة في الخطوة التي تلي الحساسات (الإصدار v0.4) وتشمل: تسجيل المصاريف بالدينار والفلس، حساب كم/لتر بين التفليلات الكاملة، خيار العداد بالميل أو الكيلومتر، تذكير غيار الزيت (8,000 كم أو 6 أشهر)، وفحص استهلاك الوقود مع نسخ احتياطي واستعادة كاملة.
+        </p>
+      </section>
     </section>
 
-    <section class="card" aria-labelledby="sec-readings-title">
-      <h2 id="sec-readings-title">4. عيّنة قراءات أولية (والسيارة واقفة)</h2>
-      <div class="readings-table-wrap">
-        <table class="readings-table">
-          <thead>
-            <tr>
-              <th>البيان</th>
-              <th>الوحدة / الطلب</th>
-              <th>القراءة</th>
-            </tr>
-          </thead>
-          <tbody id="readings-tbody"></tbody>
-        </table>
-      </div>
-    </section>
+    <!-- ==================== شاشة المزيد (...) ==================== -->
+    <section id="tab-more" class="tab-panel hidden" aria-label="المزيد">
+      <section class="card">
+        <div class="card-header">
+          <h2>السجلات المحفوظة على الهاتف والنسخ الاحتياطي</h2>
+          <div class="button-row">
+            <button id="btn-export-backup" type="button" class="btn btn-secondary btn-sm">
+              تصدير نسخة احتياطية (.json)
+            </button>
+            <label class="btn btn-secondary btn-sm" for="input-import-backup">
+              استعادة نسخة
+            </label>
+            <input id="input-import-backup" type="file" accept=".json,application/json" class="hidden" />
+          </div>
+        </div>
+        <div id="backup-toast" class="toast-line" aria-live="polite"></div>
+        <div id="saved-scans-list" class="button-stack">
+          <p class="muted-note">لا توجد فحوص محفوظة بعد.</p>
+        </div>
+      </section>
 
-    <section class="card" aria-labelledby="sec-log-title">
-      <div class="card-title-row">
-        <h2 id="sec-log-title">5. سجل الاتصال التقني ومشاركة النتيجة</h2>
-      </div>
-      <p class="note-text">
-        بعد التجربة في السيارة، اضغط «نسخ تقرير الاختبار» والصقه لي في المحادثة (يُحجب رقم الشاصي تلقائياً حفاظاً على خصوصيتك).
-      </p>
-      <div class="button-row">
-        <button id="btn-copy-report" type="button" class="btn btn-primary">
-          نسخ تقرير الاختبار
-        </button>
-        <button id="btn-download-report" type="button" class="btn btn-secondary">
-          تنزيل التقرير كملف نصي
-        </button>
-      </div>
-      <div id="toast-msg" class="toast-msg" aria-live="polite"></div>
-      <pre id="log-output" class="log-box">السجل جاهز. اضغط زر الاتصال أو زر المحاكي لبدء الاختبار.</pre>
+      <section class="card">
+        <h2>تجربة التطبيق بالمحاكي (بدون سيارة)</h2>
+        <p class="muted-note">
+          اختبر جميع شاشات التشخيص والأعطال واللقطة المجمدة بردود فورد إسكيب 2007 المسجلة أو بسيارة سليمة:
+        </p>
+        <div class="button-row">
+          <button id="btn-sim-faulty" type="button" class="btn btn-primary">
+            محاكي حالة سيارتك المسجلة (P0A1F + P0AA7 + P0457)
+          </button>
+          <button id="btn-sim-healthy" type="button" class="btn btn-secondary">
+            محاكي سيارة إسكيب سليمة
+          </button>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>وضع الميكانيكي (مسح الأعطال)</h2>
+        <p class="muted-note">
+          مسح الأعطال معطّل برمجياً في هذه النسخة (حارس القراءة فقط مفعّل) التزاماً بقاعدة عدم مسح أي كود قبل إصلاح عطل الهايبرد في الكراج. سنضيف وضع الميكانيكي المقفل في المرحلة الأخيرة متى طلبته بعد الإصلاح.
+        </p>
+      </section>
+
+      <section class="card">
+        <h2>سجل أوامر البلوتوث الخام</h2>
+        <pre id="raw-ble-log" class="log-box">لا توجد أوامر مسجلة بعد.</pre>
+      </section>
     </section>
   </main>
 
+  <!-- شريط التنقل السفلي -->
+  <nav class="bottom-nav" aria-label="التنقل الرئيسي">
+    <div class="bottom-nav-inner">
+      <button type="button" class="nav-tab active" data-tab="home">الرئيسية</button>
+      <button type="button" class="nav-tab" data-tab="check">فحص السيارة</button>
+      <button type="button" class="nav-tab" data-tab="sensors">الحساسات</button>
+      <button type="button" class="nav-tab" data-tab="costs">المصاريف</button>
+    </div>
+  </nav>
+
+  <script src="./src/dtc-db.js"></script>
+  <script src="./src/diag-engine.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>
