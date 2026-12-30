@@ -6,6 +6,7 @@ const path = require("path");
 
 const DtcDb = require("../src/dtc-db.js");
 const Engine = require("../src/diag-engine.js");
+const Sensors = require("../src/sensors.js");
 
 function assertThrows(fn, msg) {
   let threw = false;
@@ -111,7 +112,29 @@ async function main() {
   const withSavedVerdict = Engine.buildHomeVerdict(true, withSavedAnalysis, savedWarn);
   ok(withSavedVerdict.tone === "danger" && withSavedAnalysis.worstLevel === 4, "التحذير المحفوظ لا يزول بمسح الأكواد");
 
-  // 6. فحص خلو جميع ملفات المشروع من الرموز التعبيرية (الإيموجي) ومن رقم الشاصي الخاص
+  // 6. اختبارات شاشة الحساسات الحية (v0.3)
+  const roundParked = await Sensors.readSensorsRound(elmFaulty);
+  ok(roundParked.movingStopped === false, "تعمل قراءة الحساسات والسيارة واقفة");
+  ok(Math.abs(roundParked.values.soc - 52.6) < 0.2, "قراءة شحن البطارية في الحساسات");
+  ok(roundParked.values.mod_tavg === 20 && roundParked.values.batt_temp_spread === 3, "حرارة البطارية وفرقها في الحساسات");
+  ok(roundParked.values.mect === 15, "حرارة MECS في الحساسات");
+  ok(roundParked.values.p33 === 92, "الضغط الجوي في الحساسات");
+  ok(Math.abs(roundParked.values.total_trim - 15.6) < 0.2, "مجموع تصحيح الوقود في الحساسات");
+  ok(typeof roundParked.values.cold_temp_spread === "number", "حساب فرق حساسات الحرارة الستة");
+
+  // اختبار التوقف الفوري للحساسات عند تحرك السيارة (> 2 كم/س)
+  faultyLink.speedKmh = 18;
+  const roundMoving = await Sensors.readSensorsRound(elmFaulty);
+  ok(roundMoving.movingStopped === true && roundMoving.speedKmh === 18, "تتوقف قراءة الحساسات الحية فوراً عند الحركة");
+  faultyLink.speedKmh = 0;
+
+  // التحقق من خلو كتالوج الحساسات من أي معرّف خاص بتويوتا بريوس
+  const allReqs = Sensors.SENSOR_GROUPS.flatMap((g) => g.sensors.map((s) => `${s.ecu}:${s.req}`)).join(" ");
+  for (const priusToken of ["21C4", "21E1", "7B0", "7E2", "7E3"]) {
+    ok(!allReqs.includes(priusToken), `يُمنع وجود معرّف بريوس ${priusToken} في حساسات فورد`);
+  }
+
+  // 7. فحص خلو جميع ملفات المشروع من الرموز التعبيرية (الإيموجي) ومن رقم الشاصي الخاص
   const rootDir = path.resolve(__dirname, "..");
   const filesToCheck = [
     "index.html",
@@ -120,7 +143,8 @@ async function main() {
     "CLAUDE.md",
     "README.md",
     "src/dtc-db.js",
-    "src/diag-engine.js"
+    "src/diag-engine.js",
+    "src/sensors.js"
   ];
   const emojiRe = /\p{Extended_Pictographic}/u;
   for (const rel of filesToCheck) {

@@ -11,7 +11,7 @@
     root.FordDtcDb ||
     (typeof require === "function" ? require("./dtc-db.js") : null);
 
-  const APP_VERSION = "0.2.0";
+  const APP_VERSION = "0.3.0";
 
   // ---- 1. حارس القراءة فقط (Read-Only Guard) ----
 
@@ -299,6 +299,7 @@
       this.log = logFn;
       this.connected = false;
       this.curEcu = "7E0";
+      this.speedKmh = 0;
       this._reply = "";
     }
 
@@ -336,22 +337,31 @@
         out = "013\r0:490401374D36\r1:352D3132413635\r2:302D41420000";
       } else if (this.curEcu === "7E0") {
         if (c === "0100") out = "4100BE3FB813";
-        else if (c === "0120") out = "412090188001";
+        else if (c === "0120") out = "4120900FE011";
         else if (c === "0140") out = "41407A1C0000";
-        else if (c === "0101") out = healthy ? "410100076500" : "410182076504"; // MIL ON, 2 emission codes, EVAP incomplete
-        else if (c === "0104") out = "41043A"; // 22.7%
-        else if (c === "0105") out = healthy ? "410580" : "41056A"; // 88C vs 66C
-        else if (c === "0106") out = healthy ? "410681" : "410686"; // +0.8% vs +4.7%
-        else if (c === "0107") out = healthy ? "41077E" : "41078E"; // -1.6% vs +10.9% (total +15.6% lean!)
+        else if (c === "0101") out = healthy ? "410100076500" : "410182076504";
+        else if (c === "0104") out = "41043A";
+        else if (c === "0105") out = healthy ? "410580" : "41056A";
+        else if (c === "0106") out = healthy ? "410681" : "410686";
+        else if (c === "0107") out = healthy ? "41077E" : "41078E";
+        else if (c === "010B") out = "410B22"; // 34 kPa MAP
         else if (c === "010C") out = "410C16C4"; // 1457 rpm
-        else if (c === "010D") out = "410D00"; // 0 km/h (parked)
+        else if (c === "010D") out = "410D" + Math.max(0, Math.min(255, Math.round(this.speedKmh))).toString(16).toUpperCase().padStart(2, "0");
+        else if (c === "010E") out = "410E9C"; // 14.0 deg
         else if (c === "010F") out = "410F37"; // 15C
         else if (c === "0110") out = "41100195"; // 4.05 g/s MAF
         else if (c === "0111") out = "411126"; // 14.9%
-        else if (c === "0121") out = healthy ? "41210000" : "4121027F"; // 639 km with MIL on
+        else if (c === "0114") out = "41148C00"; // 0.70V
+        else if (c === "0115") out = "411586FF"; // 0.67V
+        else if (c === "0121") out = healthy ? "41210000" : "4121027F";
+        else if (c === "0124") out = "412480208000"; // ~1.001 lambda
+        else if (c === "012E") out = "412E20"; // 12.5% purge
         else if (c === "012F") out = "412F99"; // 60% fuel
         else if (c === "0130") out = "413025"; // 37 warmups
         else if (c === "0131") out = "413104B0"; // 1200 km since clear
+        else if (c === "0132") out = "41320008"; // 2.0 Pa
+        else if (c === "0133") out = "41335C"; // 92 kPa (Amman elevation!)
+        else if (c === "013C") out = "413C15AE"; // 515 C catalyst
         else if (c === "0142") out = "4142383C"; // 14.40 V
         else if (c === "0146") out = "414636"; // 14C ambient
         else if (c === "03") {

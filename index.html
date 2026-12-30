@@ -31,7 +31,7 @@
     <div class="topbar-inner">
       <div class="app-brand">
         <h1>كراجي — فورد إسكيب الهجينة</h1>
-        <span class="app-brand-sub">إصدار v0.2 (قراءة فقط — بدون إيموجي)</span>
+        <span class="app-brand-sub">إصدار v0.3 (قراءة فقط — بدون إيموجي)</span>
       </div>
       <div class="topbar-actions">
         <span id="conn-badge" class="status-badge">غير متصل</span>
@@ -274,11 +274,34 @@
     <!-- ==================== التبويب 3: الحساسات ==================== -->
     <section id="tab-sensors" class="tab-panel hidden" aria-label="الحساسات">
       <section class="card">
-        <h2>شاشة الحساسات الحية ونطاقاتها المرجعية</h2>
+        <div class="card-header">
+          <h2>الحساسات الحية والنطاقات المرجعية</h2>
+          <span id="sensors-live-badge" class="status-badge">متوقف</span>
+        </div>
         <p class="muted-note">
-          تُبنى هذه الشاشة في الخطوة التالية مباشرة (الإصدار v0.3) وفق قاعدة كراجي: عرض قراءة كل حساس في إسكيب الهجينة بجانب نطاقه المرجعي الموثق من فورد والشرط الذي يصح فيه (والسيارة واقفة فقط، دون أحكام «سليم/تالف» مضللة).
+          تعرض هذه الشاشة القراءة بجانب النطاق المرجعي والشرط الذي يصح فيه دون أحكام «سليم/تالف». التحديث الحي متاح والسيارة واقفة فقط. اضغط على أي حساس لعرض وظيفته وما يُفحص إن خرج عن النطاق.
         </p>
+
+        <div id="sensors-engine-strip" class="sensor-state-strip">
+          <span id="sensors-engine-text">لم تُقرأ حالة المحرك بعد</span>
+          <span id="sensors-timing-text" class="muted-note"></span>
+        </div>
+
+        <div class="button-row">
+          <button id="btn-sensors-once" type="button" class="btn btn-primary">
+            قراءة الحساسات مرة واحدة
+          </button>
+          <button id="btn-sensors-live" type="button" class="btn btn-secondary">
+            تشغيل التحديث الحي (أثناء الوقوف)
+          </button>
+          <button id="btn-sensors-copy" type="button" class="btn btn-secondary btn-sm">
+            نسخ جدول الحساسات
+          </button>
+        </div>
+        <div id="sensors-toast" class="toast-line" aria-live="polite"></div>
       </section>
+
+      <div id="sensors-groups-container" class="tab-panel"></div>
     </section>
 
     <!-- ==================== التبويب 4: المصاريف والوقود ==================== -->
@@ -286,7 +309,7 @@
       <section class="card">
         <h2>سجل المصاريف والوقود وتذكير الزيت (بالدينار الأردني)</h2>
         <p class="muted-note">
-          تُبنى هذه الشاشة في الخطوة التي تلي الحساسات (الإصدار v0.4) وتشمل: تسجيل المصاريف بالدينار والفلس، حساب كم/لتر بين التفليلات الكاملة، خيار العداد بالميل أو الكيلومتر، تذكير غيار الزيت (8,000 كم أو 6 أشهر)، وفحص استهلاك الوقود مع نسخ احتياطي واستعادة كاملة.
+          تُبنى هذه الشاشة في الخطوة التالية مباشرة (الإصدار v0.4) وتشمل: تسجيل المصاريف بالدينار والفلس، حساب كم/لتر بين التفليلات الكاملة، خيار العداد بالميل أو الكيلومتر، تذكير غيار الزيت (8,000 كم أو 6 أشهر)، وفحص استهلاك الوقود مع نسخ احتياطي واستعادة كاملة.
         </p>
       </section>
     </section>
@@ -315,7 +338,7 @@
       <section class="card">
         <h2>تجربة التطبيق بالمحاكي (بدون سيارة)</h2>
         <p class="muted-note">
-          اختبر جميع شاشات التشخيص والأعطال واللقطة المجمدة بردود فورد إسكيب 2007 المسجلة أو بسيارة سليمة:
+          اختبر جميع شاشات التشخيص والأعطال والحساسات الحية بردود فورد إسكيب 2007 المسجلة أو بسيارة سليمة:
         </p>
         <div class="button-row">
           <button id="btn-sim-faulty" type="button" class="btn btn-primary">
@@ -353,6 +376,7 @@
 
   <script src="./src/dtc-db.js"></script>
   <script src="./src/diag-engine.js"></script>
+  <script src="./src/sensors.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

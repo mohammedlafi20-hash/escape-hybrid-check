@@ -728,6 +728,124 @@ body {
   border-radius: var(--radius-sm);
 }
 
+.sensor-state-strip {
+  background-color: var(--bg-page);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 0.65rem 0.8rem;
+  font-size: 0.86rem;
+  color: var(--text-primary);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.sensor-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.sensor-item {
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-page);
+  overflow: hidden;
+}
+
+.sensor-summary-btn {
+  appearance: none;
+  width: 100%;
+  border: none;
+  background: transparent;
+  padding: 0.65rem 0.8rem;
+  text-align: right;
+  font-family: var(--font-arabic);
+  cursor: pointer;
+  display: grid;
+  grid-template-columns: minmax(140px, 1.4fr) minmax(95px, 0.8fr) minmax(150px, 1.4fr);
+  gap: 0.6rem;
+  align-items: center;
+}
+
+.sensor-summary-btn:hover {
+  background-color: var(--bg-subtle);
+}
+
+.sensor-name-col {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+}
+
+.sensor-title {
+  font-size: 0.89rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.sensor-req {
+  font-family: var(--font-mono);
+  font-size: 0.73rem;
+  color: var(--text-muted);
+  direction: ltr;
+  text-align: right;
+}
+
+.sensor-val-col {
+  font-family: var(--font-mono);
+  font-size: 0.94rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  direction: ltr;
+  text-align: right;
+}
+
+.sensor-val-col.unknown {
+  font-family: var(--font-arabic);
+  direction: rtl;
+  font-weight: 500;
+  font-size: 0.84rem;
+  color: var(--text-muted);
+}
+
+.sensor-range-col {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.sensor-cond {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.sensor-detail-box {
+  border-top: 1px solid var(--border-light);
+  background-color: var(--bg-surface);
+  padding: 0.7rem 0.85rem;
+  font-size: 0.84rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+@media (max-width: 560px) {
+  .sensor-summary-btn {
+    grid-template-columns: 1fr auto;
+  }
+
+  .sensor-range-col {
+    grid-column: 1 / -1;
+    border-top: 1px dashed var(--border-light);
+    padding-top: 0.35rem;
+  }
+}
+
 @media (max-width: 480px) {
   .container {
     padding: 0.8rem 0.7rem 1.8rem;

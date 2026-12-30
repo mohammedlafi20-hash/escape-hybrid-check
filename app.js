@@ -9,6 +9,7 @@
 (function () {
   const Engine = window.FordDiagEngine;
   const DtcDb = window.FordDtcDb;
+  const Sensors = window.FordSensors;
 
   const STORAGE_KEY = "karaji_escape_v1";
 
@@ -20,6 +21,9 @@
     wakeLock: null,
     activeCarKey: "car_default",
     lastScan: null,
+    lastSensorRound: null,
+    liveSensorsActive: false,
+    liveSensorsStartedAt: 0,
     bleLogs: [],
     store: loadStore()
   };
@@ -125,6 +129,9 @@
   // ---- التنقل بين التبويبات ----
 
   function switchMainTab(tabName) {
+    if (tabName !== "sensors" && appState.liveSensorsActive) {
+      stopSensorsLive("تم إيقاف التحديث الحي لمغادرة شاشة الحساسات.");
+    }
     const allPanels = ["home", "check", "sensors", "costs", "more"];
     for (const p of allPanels) {
       const node = el(`tab-${p}`);
@@ -875,6 +882,7 @@
   }
 
   async function disconnectSession() {
+    stopSensorsLive();
     if (appState.link) {
       appState.link.close();
     }
@@ -883,6 +891,229 @@
     appState.elm = null;
     await releaseWakeLock();
     renderConnectionState();
+  }
+
+  // ---- شاشة الحساسات الحية (قراءة فقط والسيارة واقفة، بلا أحكام سليم/تالف) ----
+
+  function renderSensorsSkeleton() {
+    const container = el("sensors-groups-container");
+    if (!container || !Sensors) return;
+    container.innerHTML = "";
+
+    for (const grp of Sensors.SENSOR_GROUPS) {
+      const card = document.createElement("section");
+      card.className = "card";
+
+      const h2 = document.createElement("h2");
+      h2.textContent = grp.title;
+      card.appendChild(h2);
+
+      const list = document.createElement("div");
+      list.className = "sensor-list";
+
+      for (const s of grp.sensors) {
+        const item = document.createElement("div");
+        item.className = "sensor-item";
+
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "sensor-summary-btn";
+        btn.setAttribute("aria-expanded", "false");
+
+        const colName = document.createElement("div");
+        colName.className = "sensor-name-col";
+        const spTitle = document.createElement("span");
+        spTitle.className = "sensor-title";
+        spTitle.textContent = s.name;
+        const spReq = document.createElement("span");
+        spReq.className = "sensor-req";
+        spReq.textContent = `${s.ecu} / ${s.req}`;
+        colName.appendChild(spTitle);
+        colName.appendChild(spReq);
+
+        const colVal = document.createElement("div");
+        colVal.id = `sval-${s.key}`;
+        colVal.className = "sensor-val-col unknown";
+        colVal.textContent = "غير مقروء";
+
+        const colRange = document.createElement("div");
+        colRange.className = "sensor-range-col";
+        const spRange = document.createElement("span");
+        spRange.textContent = `النطاق: ${s.normalRange}`;
+        const spCond = document.createElement("span");
+        spCond.className = "sensor-cond";
+        spCond.textContent = `الشرط: ${s.condition}`;
+        colRange.appendChild(spRange);
+        colRange.appendChild(spCond);
+
+        btn.appendChild(colName);
+        btn.appendChild(colVal);
+        btn.appendChild(colRange);
+
+        const detail = document.createElement("div");
+        detail.className = "sensor-detail-box hidden";
+        detail.innerHTML =
+          `<p class="finding-line"><strong>وظيفة الحساس:</strong> ${s.about}</p>` +
+          `<p class="finding-line"><strong>مصدر النطاق المرجعي:</strong> ${s.source}</p>` +
+          `<p class="finding-line"><strong>إن كانت القراءة خارج النطاق (الفحوص الأبسط أولاً):</strong> ${s.ifOutside}</p>`;
+
+        btn.addEventListener("click", () => {
+          const isHidden = detail.classList.toggle("hidden");
+          btn.setAttribute("aria-expanded", isHidden ? "false" : "true");
+        });
+
+        item.appendChild(btn);
+        item.appendChild(detail);
+        list.appendChild(item);
+      }
+
+      card.appendChild(list);
+      container.appendChild(card);
+    }
+  }
+
+  function updateSensorsDisplay(round) {
+    if (!round || !Sensors) return;
+    appState.lastSensorRound = round;
+
+    for (const grp of Sensors.SENSOR_GROUPS) {
+      for (const s of grp.sensors) {
+        const node = el(`sval-${s.key}`);
+        if (!node) continue;
+        const formatted = Sensors.formatSensorValue(s, round.values[s.key]);
+        if (formatted === null) {
+          node.className = "sensor-val-col unknown";
+          node.textContent = "غير مقروء";
+        } else {
+          node.className = "sensor-val-col";
+          node.textContent = formatted;
+        }
+      }
+    }
+
+    el("sensors-engine-text").textContent =
+      Sensors.describeEngineState(round.values) + " | السيارة واقفة (0 كم/س)";
+    const timeStr = new Date(round.timestamp).toLocaleTimeString("en-GB", { hour12: false });
+    el("sensors-timing-text").textContent = `آخر قراءة: ${timeStr} (${(
+      round.durationMs / 1000
+    ).toFixed(1)} ث للدورة)`;
+  }
+
+  function setSensorsLiveUi(active, statusLabel, badgeLevel = "neutral") {
+    const badge = el("sensors-live-badge");
+    const btnLive = el("btn-sensors-live");
+    const btnOnce = el("btn-sensors-once");
+    if (badge) {
+      badge.textContent = statusLabel;
+      badge.className = "status-badge" + (badgeLevel !== "neutral" ? ` ${badgeLevel}` : "");
+    }
+    if (btnLive) {
+      btnLive.textContent = active
+        ? "إيقاف التحديث الحي"
+        : "تشغيل التحديث الحي (أثناء الوقوف)";
+      btnLive.className = active ? "btn btn-danger-outline" : "btn btn-secondary";
+    }
+    if (btnOnce) {
+      btnOnce.disabled = active;
+    }
+  }
+
+  function stopSensorsLive(reasonMsg) {
+    appState.liveSensorsActive = false;
+    setSensorsLiveUi(false, "متوقف", "neutral");
+    if (reasonMsg) {
+      const t = el("sensors-toast");
+      if (t) t.textContent = reasonMsg;
+    }
+  }
+
+  async function readSensorsSingle() {
+    if (appState.busy || appState.liveSensorsActive) return;
+    if (!appState.connected || !appState.elm) {
+      alert("اتصل بقطعة KONNWEI أولاً (أو شغّل المحاكي).");
+      return;
+    }
+    appState.busy = true;
+    setSensorsLiveUi(false, "جاري القراءة...", "warn");
+    el("sensors-toast").textContent = "";
+    try {
+      const round = await Sensors.readSensorsRound(appState.elm);
+      if (round.movingStopped) {
+        setSensorsLiveUi(false, "متوقف (السيارة تتحرك)", "danger");
+        el("sensors-engine-text").textContent = `تم إيقاف قراءة الحساسات لأن السيارة تتحرك (${round.speedKmh} كم/س). الفحص الحي متاح أثناء الوقوف في P فقط.`;
+        return;
+      }
+      updateSensorsDisplay(round);
+      setSensorsLiveUi(false, "قراءة مفردة مكتملة", "ok");
+    } catch (err) {
+      setSensorsLiveUi(false, "تعذرت القراءة", "danger");
+      alert(`تعذرت قراءة الحساسات: ${err.message || err}`);
+    } finally {
+      appState.busy = false;
+    }
+  }
+
+  async function toggleSensorsLive() {
+    if (appState.liveSensorsActive) {
+      stopSensorsLive("تم إيقاف التحديث الحي.");
+      return;
+    }
+    if (appState.busy) return;
+    if (!appState.connected || !appState.elm) {
+      alert("اتصل بقطعة KONNWEI أولاً (أو شغّل المحاكي).");
+      return;
+    }
+
+    appState.liveSensorsActive = true;
+    appState.liveSensorsStartedAt = Date.now();
+    el("sensors-toast").textContent = "";
+    await acquireWakeLock();
+    setSensorsLiveUi(true, "تحديث حي نشط", "ok");
+
+    while (appState.liveSensorsActive && appState.connected && appState.elm) {
+      // إيقاف تلقائي بعد 15 دقيقة لحماية بطارية 12V
+      if (Date.now() - appState.liveSensorsStartedAt > 15 * 60 * 1000) {
+        stopSensorsLive("توقف التحديث الحي تلقائياً بعد 15 دقيقة لحماية بطارية 12V.");
+        break;
+      }
+      try {
+        const round = await Sensors.readSensorsRound(appState.elm);
+        if (!appState.liveSensorsActive) break;
+        if (round.movingStopped) {
+          stopSensorsLive(
+            `توقف التحديث الحي تلقائياً لأن السيارة تحركت (${round.speedKmh} كم/س).`
+          );
+          setSensorsLiveUi(false, "توقف بسبب الحركة", "danger");
+          break;
+        }
+        updateSensorsDisplay(round);
+      } catch (err) {
+        stopSensorsLive(`توقف التحديث الحي بسبب انقطاع القراءة: ${err.message || err}`);
+        setSensorsLiveUi(false, "انقطع الاتصال", "danger");
+        break;
+      }
+      // مهلة قصيرة بين الدورات تسمح باستجابة الأزرار
+      await new Promise((r) => setTimeout(r, 350));
+    }
+  }
+
+  function buildSensorsCopyText() {
+    if (!appState.lastSensorRound) return "لم تُقرأ الحساسات بعد.";
+    const r = appState.lastSensorRound;
+    const lines = [
+      "=== جدول قراءات حساسات فورد إسكيب الهجينة (2007) ===",
+      `التوقيت: ${new Date(r.timestamp).toISOString()}`,
+      `الحالة: ${Sensors.describeEngineState(r.values)} | زمن الدورة: ${(r.durationMs / 1000).toFixed(1)} ث`
+    ];
+    for (const grp of Sensors.SENSOR_GROUPS) {
+      lines.push("");
+      lines.push(`--- ${grp.title} ---`);
+      for (const s of grp.sensors) {
+        const val = Sensors.formatSensorValue(s, r.values[s.key]) || "غير مقروء";
+        lines.push(`  ${s.name} [${s.ecu}/${s.req}]: ${val}  |  المرجع: ${s.normalRange} (${s.condition})`);
+      }
+    }
+    return lines.join("\n");
   }
 
   // ---- النسخ والمشاركة والنسخ الاحتياطي ----
@@ -970,10 +1201,10 @@
     // أزرار الاتصال
     el("btn-connect-konnwei").addEventListener("click", () => {
       const link = new Engine.WebBleLink(appendBleLog, () => {
+        stopSensorsLive("انقطع اتصال البلوتوث مع القطعة.");
         appState.connected = false;
         renderConnectionState();
       });
-      // تغليف connect لتمرير فلتر konnwei المباشر
       const origConnect = link.connect.bind(link);
       link.connect = () => origConnect("konnwei");
       startSession(link, true);
@@ -981,6 +1212,7 @@
 
     el("btn-connect-all").addEventListener("click", () => {
       const link = new Engine.WebBleLink(appendBleLog, () => {
+        stopSensorsLive("انقطع اتصال البلوتوث مع القطعة.");
         appState.connected = false;
         renderConnectionState();
       });
@@ -1001,12 +1233,35 @@
       startSession(new Engine.SimEscape2007Link("healthy", appendBleLog), true);
     });
 
-    el("btn-check-car").addEventListener("click", () => executeScan(false));
-    el("btn-rescan-wrong").addEventListener("click", () => executeScan(false));
-    el("btn-full-read").addEventListener("click", () => executeScan(true));
-    el("btn-run-fullread-2").addEventListener("click", () => executeScan(true));
+    el("btn-check-car").addEventListener("click", () => {
+      stopSensorsLive();
+      executeScan(false);
+    });
+    el("btn-rescan-wrong").addEventListener("click", () => {
+      stopSensorsLive();
+      executeScan(false);
+    });
+    el("btn-full-read").addEventListener("click", () => {
+      stopSensorsLive();
+      executeScan(true);
+    });
+    el("btn-run-fullread-2").addEventListener("click", () => {
+      stopSensorsLive();
+      executeScan(true);
+    });
     el("btn-refresh-battery").addEventListener("click", refreshBatteryOnly);
     el("btn-disconnect").addEventListener("click", disconnectSession);
+
+    // أزرار شاشة الحساسات
+    el("btn-sensors-once").addEventListener("click", readSensorsSingle);
+    el("btn-sensors-live").addEventListener("click", toggleSensorsLive);
+    el("btn-sensors-copy").addEventListener("click", () => {
+      copyTextWithToast(
+        buildSensorsCopyText(),
+        "sensors-toast",
+        "تم نسخ جدول الحساسات والنطاقات المرجعية."
+      );
+    });
 
     // ملاحظات السائق
     const onFlagChange = () => {
@@ -1113,7 +1368,6 @@
           if (!imported || typeof imported !== "object" || !imported.cars) {
             throw new Error("ملف غير صالح");
           }
-          // دمج آمن دون فقدان التحذيرات المحفوظة
           for (const [ck, cval] of Object.entries(imported.cars)) {
             const target = ensureCarRecord(ck);
             for (const w of cval.savedWarnings || []) {
@@ -1145,6 +1399,7 @@
     appState.activeCarKey = appState.store.activeCarKey || "car_default";
     ensureCarRecord(appState.activeCarKey);
     checkBrowserSupport();
+    renderSensorsSkeleton();
     bindEvents();
     renderConnectionState();
     renderDriverFlags();
