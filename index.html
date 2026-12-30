@@ -31,7 +31,7 @@
     <div class="topbar-inner">
       <div class="app-brand">
         <h1>كراجي — فورد إسكيب الهجينة</h1>
-        <span class="app-brand-sub">إصدار v0.3 (قراءة فقط — بدون إيموجي)</span>
+        <span class="app-brand-sub">إصدار v0.4 (النسخة الكاملة — قراءة فقط — بدون إيموجي)</span>
       </div>
       <div class="topbar-actions">
         <span id="conn-badge" class="status-badge">غير متصل</span>
@@ -55,6 +55,12 @@
           والسيارة واقفة تماماً في وضع P مع رفع فرامل اليد، اتصل بقطعة KONNWEI ثم اضغط «افحص السيارة الآن» لقراءة الكمبيوترات الأربع وبطارية الهايبرد وإصدار الخلاصة.
         </p>
       </article>
+
+      <!-- سطر تذكير الزيت الأزرق تحت بطاقة السلامة (لا يستخدم الأحمر أو الكهرماني المخصصين للأعطال) -->
+      <div id="home-oil-banner" class="oil-info-banner hidden" role="status">
+        <span id="home-oil-banner-text"></span>
+        <button id="btn-home-oil-open" type="button" class="btn btn-secondary btn-sm">عرض التذكير</button>
+      </div>
 
       <section class="card">
         <div class="card-header">
@@ -92,6 +98,22 @@
               قطع الاتصال
             </button>
           </div>
+        </div>
+      </section>
+
+      <!-- اختصار سريع من الرئيسية لتعبئة الوقود وسجل المصاريف (يعمل بدون بلوتوث) -->
+      <section class="card">
+        <div class="card-header">
+          <h2>اختصارات الوقود والمصاريف</h2>
+          <span class="muted-note">تعمل بدون اتصال بالقطعة</span>
+        </div>
+        <div class="button-row">
+          <button id="btn-home-add-fuel" type="button" class="btn btn-primary">
+            تسجيل تعبئة وقود
+          </button>
+          <button id="btn-home-open-costs" type="button" class="btn btn-secondary">
+            سجل المصاريف والزيت
+          </button>
         </div>
       </section>
 
@@ -304,14 +326,415 @@
       <div id="sensors-groups-container" class="tab-panel"></div>
     </section>
 
-    <!-- ==================== التبويب 4: المصاريف والوقود ==================== -->
+    <!-- ==================== التبويب 4: المصاريف والوقود والزيت ==================== -->
     <section id="tab-costs" class="tab-panel hidden" aria-label="المصاريف">
-      <section class="card">
-        <h2>سجل المصاريف والوقود وتذكير الزيت (بالدينار الأردني)</h2>
-        <p class="muted-note">
-          تُبنى هذه الشاشة في الخطوة التالية مباشرة (الإصدار v0.4) وتشمل: تسجيل المصاريف بالدينار والفلس، حساب كم/لتر بين التفليلات الكاملة، خيار العداد بالميل أو الكيلومتر، تذكير غيار الزيت (8,000 كم أو 6 أشهر)، وفحص استهلاك الوقود مع نسخ احتياطي واستعادة كاملة.
-        </p>
-      </section>
+      <nav class="subtabs" aria-label="أقسام المصاريف">
+        <button type="button" class="cost-subtab-btn active" data-costsub="summary">الملخص والزيت والوقود</button>
+        <button type="button" class="cost-subtab-btn" data-costsub="add">إضافة مصروف / تعبئة</button>
+        <button type="button" class="cost-subtab-btn" data-costsub="history">السجل والنسخ الاحتياطي</button>
+      </nav>
+
+      <!-- القسم 1: الملخص وتذكير الزيت واستهلاك الوقود والرسوم البيانية -->
+      <div id="costsub-summary" class="tab-panel">
+        <!-- تذكير الزيت الأزرق (لا يفترض استحقاق الزيت من الصفر، ولا يستعمل الأحمر/الكهرماني) -->
+        <section class="card oil-card">
+          <div class="card-header">
+            <h2 id="oil-card-headline">موعد غيار الزيت</h2>
+            <span id="oil-card-badge" class="status-badge info">تذكير صيانة</span>
+          </div>
+          <p id="oil-card-detail" class="finding-line"></p>
+
+          <!-- أزرار قبل معرفة آخر غيار زيت -->
+          <div id="oil-ask-actions" class="button-row hidden">
+            <button id="btn-oil-enter-last" type="button" class="btn btn-primary btn-sm">
+              إدخال تاريخ وعداد آخر غيار
+            </button>
+            <button id="btn-oil-dont-know" type="button" class="btn btn-secondary btn-sm">
+              لا أعرف حالياً
+            </button>
+          </div>
+
+          <!-- نموذج سريع لتحديد آخر غيار زيت سابق (دون إضافته كمصروف مالي جديد إن لم يُعرف مبلغه) -->
+          <div id="oil-baseline-box" class="cost-inline-box hidden">
+            <h3>تحديد نقطة بداية تذكير الزيت</h3>
+            <p class="muted-note">
+              يمكنك تسجيل غيار زيت كامل مع المبلغ من «إضافة مصروف»، أو إدخال تاريخ وعداد آخر غيار سابق هنا فقط لحساب الموعد القادم:
+            </p>
+            <div class="form-grid-2">
+              <label class="field-group">
+                <span class="field-label">تاريخ آخر غيار زيت</span>
+                <input type="date" id="input-oil-base-date" class="text-input" />
+              </label>
+              <label class="field-group">
+                <span class="field-label">قراءة العداد وقتها (اختياري)</span>
+                <div class="inline-input-row">
+                  <input
+                    type="text"
+                    inputmode="numeric"
+                    id="input-oil-base-odo"
+                    class="text-input"
+                    placeholder="مثال: 127186"
+                  />
+                  <select id="select-oil-base-unit" class="select-input unit-select">
+                    <option value="mi">ميل</option>
+                    <option value="km">كم</option>
+                  </select>
+                </div>
+              </label>
+            </div>
+            <div class="button-row">
+              <button id="btn-save-oil-baseline" type="button" class="btn btn-primary btn-sm">حفظ نقطة البداية</button>
+              <button id="btn-add-full-oil-entry" type="button" class="btn btn-secondary btn-sm">تسجيل غيار زيت بمبلغ</button>
+              <button id="btn-cancel-oil-baseline" type="button" class="btn btn-secondary btn-sm">إغلاق</button>
+            </div>
+          </div>
+
+          <div class="button-row">
+            <button id="btn-quick-new-fuel" type="button" class="btn btn-primary btn-sm">تسجيل تعبئة وقود</button>
+            <button id="btn-quick-new-oil" type="button" class="btn btn-secondary btn-sm">تسجيل غيار زيت جديد</button>
+            <button id="btn-toggle-cost-settings" type="button" class="btn btn-secondary btn-sm">إعدادات العداد والسيارة</button>
+          </div>
+
+          <!-- إعدادات سجل المصاريف (اسم السيارة، ميل أو كم، فترة غيار الزيت) -->
+          <div id="cost-settings-box" class="cost-inline-box hidden">
+            <h3>إعدادات سجل المصاريف وتذكير الزيت</h3>
+            <div class="form-grid-2">
+              <label class="field-group">
+                <span class="field-label">اسم السيارة في السجل</span>
+                <input type="text" id="input-cost-car-name" class="text-input" />
+              </label>
+              <label class="field-group">
+                <span class="field-label">وحدة عداد الطبلون الافتراضية</span>
+                <select id="select-cost-default-unit" class="select-input">
+                  <option value="mi">ميل (mi) — طبلون وارد أمريكي</option>
+                  <option value="km">كيلومتر (km)</option>
+                </select>
+              </label>
+              <label class="field-group">
+                <span class="field-label">تذكير الزيت كل (كم)</span>
+                <input type="text" inputmode="numeric" id="input-oil-every-km" class="text-input" />
+              </label>
+              <label class="field-group">
+                <span class="field-label">أو كل (أشهر)</span>
+                <input type="text" inputmode="numeric" id="input-oil-every-months" class="text-input" />
+              </label>
+            </div>
+            <div class="button-row">
+              <button id="btn-save-cost-settings" type="button" class="btn btn-primary btn-sm">حفظ الإعدادات</button>
+            </div>
+            <div id="cost-settings-toast" class="toast-line"></div>
+          </div>
+        </section>
+
+        <!-- بطاقة الأرقام الرئيسية (هذا الشهر، الإجمالي، كم/لتر، التكلفة لكل كم) -->
+        <section class="card">
+          <div class="card-header">
+            <h2 id="costs-car-title">ملخص المصاريف واستهلاك الوقود</h2>
+            <span class="status-badge">الدينار الأردني (د.أ)</span>
+          </div>
+          <div class="kv-grid">
+            <div class="kv-item">
+              <span class="kv-label">مصاريف هذا الشهر</span>
+              <span id="stat-this-month" class="kv-value">0.000 د.أ</span>
+            </div>
+            <div class="kv-item">
+              <span class="kv-label">إجمالي كل المصاريف المسجلة</span>
+              <span id="stat-all-time" class="kv-value">0.000 د.أ</span>
+            </div>
+            <div class="kv-item">
+              <span class="kv-label">متوسط استهلاك الوقود (من المضخة)</span>
+              <span id="stat-avg-kml" class="kv-value unknown">يحتاج تفليلتين كاملتين بعداد</span>
+            </div>
+            <div class="kv-item">
+              <span class="kv-label">التكلفة الكلية لكل كيلومتر</span>
+              <span id="stat-cost-per-km" class="kv-value unknown">تظهر بعد تغطية 500 كم</span>
+            </div>
+          </div>
+          <p id="stat-fuel-note" class="muted-note"></p>
+
+          <!-- قسم فحص استهلاك الوقود (المضخة مقابل المحرك) -->
+          <details class="mechanic-details">
+            <summary>فحص استهلاك الوقود (مقارنة المضخة بحساب المحرك)</summary>
+            <p class="muted-note">
+              يحسب كراجي استهلاك المضخة الفعلي بدقة بين كل تفليلتين كاملتين بعداد منسجم (ويجمع التعبئات الجزئية بينهما تلقائياً). أما مقارنة رقم المضخة باستهلاك المحرك المحسوب أثناء السير (من تدفق الهواء MAF وخليط الوقود) فتعمل فقط على الرحلات المسجلة أثناء القيادة، وتسجيل الرحلات موقوف حالياً التزاماً بقاعدة السلامة (وجود أعطال الهايبرد P0A1F / P0AA7 ومنع القيادة التجريبية قبل الإصلاح في كراج مختص).
+            </p>
+            <div id="fuel-stretches-list" class="button-stack"></div>
+          </details>
+        </section>
+
+        <!-- توزيع الفئات + الرسم البياني الشهري المكدس من الصفر لآخر 12 شهراً -->
+        <section class="card">
+          <h2>توزيع المصاريف والشهور الاثني عشر الأخيرة</h2>
+          <p class="muted-note">
+            يبدأ الرسم من خط الصفر دائماً دون تضخيم بصري. اضغط على أي شهر لعرض سجلاته مباشرة.
+          </p>
+          <div id="cost-split-bar" class="cost-split-bar" aria-label="نسب فئات المصاريف"></div>
+          <div id="cost-group-legend" class="cost-legend-grid"></div>
+          <div id="cost-months-chart" class="cost-months-chart"></div>
+        </section>
+      </div>
+
+      <!-- القسم 2: إضافة أو تعديل مصروف / تعبئة وقود -->
+      <div id="costsub-add" class="tab-panel hidden">
+        <section class="card">
+          <div class="card-header">
+            <h2 id="cost-form-title">تسجيل مصروف جديد</h2>
+            <span id="cost-draft-badge" class="status-badge hidden">مسودة محفوظة تلقائياً</span>
+          </div>
+
+          <div class="field-group">
+            <span class="field-label">نوع المصروف</span>
+            <div id="cost-type-pills" class="pill-group"></div>
+          </div>
+
+          <div class="form-grid-2">
+            <label class="field-group">
+              <span class="field-label">المبلغ بالدينار الأردني (يقبل الأرقام العربية، بدون فاصلة)</span>
+              <input
+                type="text"
+                inputmode="decimal"
+                id="input-cost-amount"
+                class="text-input mono-input"
+                placeholder="مثال: 15.250"
+                autocomplete="off"
+              />
+              <span id="amount-words-hint" class="field-hint">أدخل المبلغ كما دُفع (حتى 3 خانات للفلس).</span>
+            </label>
+
+            <label class="field-group">
+              <span class="field-label">قراءة العداد الحالية (اختياري، ومهم لحساب كم/لتر والزيت)</span>
+              <div class="inline-input-row">
+                <input
+                  type="text"
+                  inputmode="numeric"
+                  id="input-cost-odo"
+                  class="text-input mono-input"
+                  placeholder="مثال: 127560"
+                  autocomplete="off"
+                />
+                <select id="select-cost-odo-unit" class="select-input unit-select">
+                  <option value="mi">ميل</option>
+                  <option value="km">كم</option>
+                </select>
+              </div>
+            </label>
+          </div>
+
+          <!-- حقول خاصة بتعبئة الوقود فقط -->
+          <div id="fuel-only-fields" class="cost-inline-box">
+            <div class="field-group">
+              <span class="field-label">حالة الخزان عند التعبئة (إلزامي لحساب كم/لتر بدقة — لا يوجد افتراضي مسبق)</span>
+              <div class="button-row">
+                <button type="button" id="btn-tank-full" class="btn btn-choice">
+                  تفليلة كاملة (امتلأ الخزان)
+                </button>
+                <button type="button" id="btn-tank-partial" class="btn btn-choice">
+                  تعبئة جزئية (لم يمتلئ)
+                </button>
+              </div>
+            </div>
+
+            <div class="form-grid-2">
+              <div class="field-group">
+                <div class="inline-label-row">
+                  <span class="field-label">كمية الوقود أو سعر اللتر</span>
+                  <div class="mini-switch">
+                    <button type="button" id="btn-mode-litres" class="mini-switch-btn active">إدخال اللترات</button>
+                    <button type="button" id="btn-mode-price" class="mini-switch-btn">إدخال سعر اللتر</button>
+                  </div>
+                </div>
+                <input
+                  type="text"
+                  inputmode="decimal"
+                  id="input-fuel-qty-or-price"
+                  class="text-input mono-input"
+                  placeholder="مثال: 28.500 لتر"
+                  autocomplete="off"
+                />
+                <span id="fuel-calc-hint" class="field-hint">الأفضل إدخال اللترات من شاشة المضخة.</span>
+              </div>
+
+              <div class="field-group">
+                <span class="field-label">تسلسل التعبئات السابقة</span>
+                <label class="check-row">
+                  <input type="checkbox" id="chk-fuel-missed" />
+                  <span>كانت هناك تعبئة سابقة لم أسجلها قبل هذه التعبئة</span>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <!-- التاريخ والبيان والملاحظة -->
+          <div class="form-grid-2">
+            <label class="field-group">
+              <span class="field-label">التاريخ</span>
+              <input type="date" id="input-cost-date" class="text-input" />
+            </label>
+            <label class="field-group">
+              <span class="field-label">الوقت</span>
+              <input type="time" id="input-cost-time" class="text-input" />
+            </label>
+          </div>
+
+          <div class="form-grid-2">
+            <label class="field-group">
+              <span class="field-label">بيان مختصر (اختياري)</span>
+              <input
+                type="text"
+                id="input-cost-what"
+                class="text-input"
+                placeholder="مثال: بنزين 90 / زيت 5W-20 مع فلتر"
+              />
+            </label>
+            <label class="field-group">
+              <span class="field-label">أكواد عطل مرتبطة إن وجدت (اختياري)</span>
+              <input
+                type="text"
+                id="input-cost-codes"
+                class="text-input mono-input"
+                placeholder="مثال: P0457"
+              />
+            </label>
+          </div>
+
+          <label class="field-group">
+            <span class="field-label">ملاحظة حرة (تُحفظ في سطر مستقل ولا تُشارك مع تقارير الفحص)</span>
+            <textarea
+              id="input-cost-note"
+              rows="2"
+              class="text-input"
+              placeholder="أي تفاصيل إضافية مثل اسم المحطة أو الكراج أو الضمان..."
+            ></textarea>
+          </label>
+
+          <!-- صندوق تنبيه تسلسل العداد إن بدت القراءة غير مألوفة -->
+          <div id="odo-sanity-box" class="warn-inline-box hidden" role="alert">
+            <p id="odo-sanity-text" class="finding-line"></p>
+            <div class="button-row">
+              <button type="button" id="btn-confirm-odo-save" class="btn btn-primary btn-sm">
+                نعم القراءة صحيحة — احفظ السجل
+              </button>
+              <button type="button" id="btn-cancel-odo-save" class="btn btn-secondary btn-sm">
+                تعديل الرقم
+              </button>
+            </div>
+          </div>
+
+          <div id="cost-form-error" class="error-line" role="alert"></div>
+          <div id="cost-form-toast" class="toast-line" aria-live="polite"></div>
+
+          <div class="button-row">
+            <button type="button" id="btn-save-cost-entry" class="btn btn-primary">
+              حفظ السجل
+            </button>
+            <button type="button" id="btn-reset-cost-form" class="btn btn-secondary">
+              تفريغ النموذج
+            </button>
+          </div>
+        </section>
+      </div>
+
+      <!-- القسم 3: السجل الكامل والبحث والحذف الآمن والنسخ الاحتياطي النصي -->
+      <div id="costsub-history" class="tab-panel hidden">
+        <!-- شريط التراجع عن الحذف -->
+        <div id="cost-undo-bar" class="oil-info-banner hidden" role="status">
+          <span id="cost-undo-text">تم حذف السجل.</span>
+          <button type="button" id="btn-cost-undo" class="btn btn-primary btn-sm">تراجع عن الحذف</button>
+        </div>
+
+        <!-- سؤال فخ حذف تعبئة الوقود -->
+        <div id="fuel-delete-modal" class="warn-inline-box hidden" role="alertdialog" aria-labelledby="fuel-del-head">
+          <h3 id="fuel-del-head">هل تمت تعبئة الوقود هذه فعلاً على السيارة؟</h3>
+          <p class="finding-line">
+            إذا كانت التعبئة قد تمت فعلاً وحذفتها دون تنبيه، فستُحسب مسافة الفترة كلها على لترات أقل ويظهر رقم كم/لتر خاطئ. اختر بدقة:
+          </p>
+          <div class="button-row">
+            <button type="button" id="btn-fuel-del-happened" class="btn btn-primary btn-sm">
+              نعم تمت فعلاً (احذفها ونبّه التعبئة التالية)
+            </button>
+            <button type="button" id="btn-fuel-del-mistake" class="btn btn-secondary btn-sm">
+              لا، أُدخلت بالخطأ فقط
+            </button>
+            <button type="button" id="btn-fuel-del-cancel" class="btn btn-secondary btn-sm">
+              إلغاء
+            </button>
+          </div>
+        </div>
+
+        <section class="card">
+          <div class="card-header">
+            <h2>سجل المصاريف والتعبئات</h2>
+            <span id="history-filter-sum" class="status-badge">0 سجل</span>
+          </div>
+
+          <div class="form-grid-3">
+            <label class="field-group">
+              <span class="field-label">بحث في البيان والملاحظات</span>
+              <input type="text" id="input-history-search" class="text-input" placeholder="ابحث بكلمة أو كود..." />
+            </label>
+            <label class="field-group">
+              <span class="field-label">تصفية حسب النوع</span>
+              <select id="select-history-type" class="select-input">
+                <option value="ALL">كل الأنواع</option>
+                <option value="FUEL">تعبئة وقود</option>
+                <option value="OIL">غيار زيت المحرك</option>
+                <option value="SERVICE">صيانة دورية</option>
+                <option value="REPAIR">إصلاح عطل</option>
+                <option value="WASH">غسيل وعناية</option>
+                <option value="PAPERS">ترخيص وتأمين</option>
+                <option value="OTHER">مصروف آخر</option>
+              </select>
+            </label>
+            <div class="field-group">
+              <span class="field-label">تصفية حسب الشهر</span>
+              <div class="inline-input-row">
+                <input type="month" id="input-history-month" class="text-input" />
+                <button type="button" id="btn-clear-history-filters" class="btn btn-secondary btn-sm">الكل</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="cost-history-list" class="button-stack"></div>
+        </section>
+
+        <!-- النسخ الاحتياطي النصي القياسي #HDCOSTS|1 واستعادته بالدمج -->
+        <section class="card">
+          <div class="card-header">
+            <h2>النسخ الاحتياطي النصي للمصاريف واستعادته (#HDCOSTS)</h2>
+            <span id="last-external-copy-badge" class="status-badge">لم تُحفظ نسخة خارجية بعد</span>
+          </div>
+          <p class="muted-note">
+            التخزين داخل المتصفح وحده لا يحمي سجلك عند ضياع الهاتف أو مسح بيانات المتصفح. نزّل نسخة نصية أو أرسلها لنفسك دورياً. الاستعادة تدمج السجلات بأمان ولا تمسح أياً من بياناتك الحالية.
+          </p>
+          <div class="button-row">
+            <button type="button" id="btn-download-costs-txt" class="btn btn-primary btn-sm">
+              تنزيل ملف المصاريف (.txt)
+            </button>
+            <button type="button" id="btn-share-costs-txt" class="btn btn-secondary btn-sm">
+              إرسال نسخة لنفسي
+            </button>
+            <label class="btn btn-secondary btn-sm" for="input-import-costs-txt">
+              استعادة أو استيراد ملف (.txt)
+            </label>
+            <input id="input-import-costs-txt" type="file" accept=".txt,text/plain" class="hidden" />
+          </div>
+
+          <!-- معاينة قبل الدمج -->
+          <div id="costs-import-preview-box" class="cost-inline-box hidden">
+            <h3>معاينة الملف قبل الدمج الآمن</h3>
+            <p id="costs-import-preview-text" class="finding-line"></p>
+            <div class="button-row">
+              <button type="button" id="btn-confirm-costs-merge" class="btn btn-primary btn-sm">
+                دمج السجلات مع سجلي الحالي
+              </button>
+              <button type="button" id="btn-cancel-costs-merge" class="btn btn-secondary btn-sm">
+                إلغاء
+              </button>
+            </div>
+          </div>
+          <div id="costs-backup-toast" class="toast-line" aria-live="polite"></div>
+        </section>
+      </div>
     </section>
 
     <!-- ==================== شاشة المزيد (...) ==================== -->
@@ -329,6 +752,10 @@
             <input id="input-import-backup" type="file" accept=".json,application/json" class="hidden" />
           </div>
         </div>
+        <label class="check-row">
+          <input type="checkbox" id="chk-include-costs-backup" />
+          <span>تضمين سجل المصاريف والملاحظات المالية في ملف النسخة العامة (غير مفعّل افتراضياً حفاظاً على خصوصيتك)</span>
+        </label>
         <div id="backup-toast" class="toast-line" aria-live="polite"></div>
         <div id="saved-scans-list" class="button-stack">
           <p class="muted-note">لا توجد فحوص محفوظة بعد.</p>
@@ -377,6 +804,7 @@
   <script src="./src/dtc-db.js"></script>
   <script src="./src/diag-engine.js"></script>
   <script src="./src/sensors.js"></script>
+  <script src="./src/costs.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

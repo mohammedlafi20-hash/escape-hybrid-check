@@ -7,6 +7,7 @@ const path = require("path");
 const DtcDb = require("../src/dtc-db.js");
 const Engine = require("../src/diag-engine.js");
 const Sensors = require("../src/sensors.js");
+const Costs = require("../src/costs.js");
 
 function assertThrows(fn, msg) {
   let threw = false;
@@ -134,7 +135,140 @@ async function main() {
     ok(!allReqs.includes(priusToken), `يُمنع وجود معرّف بريوس ${priusToken} في حساسات فورد`);
   }
 
-  // 7. فحص خلو جميع ملفات المشروع من الرموز التعبيرية (الإيموجي) ومن رقم الشاصي الخاص
+  // 7. اختبارات سجل المصاريف والوقود وتذكير الزيت (v0.4)
+  // أ. الأرقام العربية المشرقية والفارسية ورفض الفاصلة الملتبسة (1,250)
+  const arAmt = Costs.parseThousandths("١٥٫٢٥٠");
+  ok(arAmt.ok && arAmt.value === 15250, "تحويل الأرقام العربية والفاصلة العشرية العربية بدقة الفلس");
+  const faAmt = Costs.parseThousandths("۰.۷۵");
+  ok(faAmt.ok && faAmt.value === 750, "تحويل الأرقام الفارسية بدقة الفلس");
+  ok(Costs.parseThousandths("1,250").ok === false, "رفض الفاصلة الملتبسة 1,250 في الدينار الأردني");
+  ok(Costs.parseThousandths("-5").ok === false, "رفض المبالغ السالبة");
+  ok(Costs.parseThousandths("0", { allowZero: true }).value === 0, "قبول المبلغ 0 لغسيل مجاني");
+
+  // ب. تذكير الزيت قبل أي إدخال: لا يفترض «مستحق» ولا يحسب من الصفر أبداً
+  const ledger = Costs.createDefaultLedger();
+  const emptyReport = Costs.analyzeLedger(ledger, { todayStr: "2026-12-30" });
+  ok(
+    emptyReport.oil.known === false && emptyReport.oil.due === false && emptyReport.oil.state === "ask_baseline",
+    "تذكير الزيت قبل أي سجل يسأل عن آخر غيار ولا يظهر مستحقاً من الصفر"
+  );
+
+  // ج. المثال المرجعي الدقيق من car_costs_cto.md §4 مع قراءة عداد شاذة بالخطأ وفخ حذف التعبئة الجزئية
+  const eStart = Costs.saveEntry(ledger, {
+    type: "FUEL",
+    when: "2026-12-18 09:00",
+    amount: 27600,
+    odo: 127186,
+    odoUnit: "mi",
+    litres: 30000,
+    typed: "L",
+    full: 1,
+    note: "أول تفليلة | خط عمودي \\ وسطر\nثانٍ"
+  });
+  const ePartial = Costs.saveEntry(ledger, {
+    type: "FUEL",
+    when: "2026-12-27 14:00",
+    amount: 9200,
+    odo: null,
+    odoUnit: "mi",
+    litres: 10000,
+    typed: "L",
+    full: 0
+  });
+  // قراءة عداد فيها رقم زائد بالخطأ (1,271,860 بدل 127,400) يجب أن تُستبعد وحدها دون إفساد السلسلة
+  const eBadOdo = Costs.saveEntry(ledger, {
+    type: "WASH",
+    when: "2026-12-29 11:00",
+    amount: 3000,
+    odo: 1271860,
+    odoUnit: "mi"
+  });
+  const eFull2 = Costs.saveEntry(ledger, {
+    type: "FUEL",
+    when: "2027-01-02 10:00",
+    amount: 26220,
+    odo: 127560,
+    odoUnit: "mi",
+    litres: 28500,
+    typed: "L",
+    full: 1
+  });
+  Costs.saveEntry(ledger, {
+    type: "FUEL",
+    when: "2027-01-10 10:00",
+    amount: 32200,
+    odo: 127900,
+    odoUnit: "mi",
+    litres: 35000,
+    typed: "L",
+    full: 1,
+    missed: 1
+  });
+  Costs.saveEntry(ledger, {
+    type: "FUEL",
+    when: "2027-01-19 10:00",
+    amount: 30360,
+    odo: 128220,
+    odoUnit: "mi",
+    litres: 33000,
+    typed: "L",
+    full: 1
+  });
+
+  const rep1 = Costs.analyzeLedger(ledger, { todayStr: "2027-01-20" });
+  ok(!rep1.fittingOdoIds.has(eBadOdo.id), "استبعاد قراءة العداد الشاذة (1271860) وحدها من سلسلة المسافة");
+  ok(rep1.fittingOdoIds.has(eStart.id) && rep1.fittingOdoIds.has(eFull2.id), "بقاء القراءات الصحيحة حول القراءة الشاذة");
+  // المجموع المالي يشمل حتى السجل ذا العداد الشاذ
+  ok(rep1.totals.totalFilsJod === 27600 + 9200 + 3000 + 26220 + 32200 + 30360, "المال يُجمع بدقة الفلس دون ضياع");
+  // كم/لتر: (374 + 320) ميل = 1116.8847 كم / (38.5 + 33.0 = 71.5) لتر = 15.62 كم/لتر
+  ok(rep1.fuel.validStretches.length === 2, "فترتان صالحتان واستبعاد فترة نقص التعبئة");
+  ok(Math.abs(rep1.fuel.avgKmPerL - 15.62) < 0.05, "متوسط كم/لتر يساوي مجموع الكم على مجموع اللترات (15.6)");
+  ok(rep1.totals.filsPerKm !== null && rep1.totals.spanKm > 1600, "حساب التكلفة لكل كم بعد تجاوز 500 كم");
+
+  // د. فخ حذف التعبئة الجزئية («هل تمت هذه التعبئة فعلاً؟» نعم -> توسم التالية بـ missed ولا تعطي 21.1 كم/لتر كاذبة)
+  const undoTok = Costs.softDeleteEntry(ledger, ePartial.id, { didFillHappen: true });
+  const repAfterTrap = Costs.analyzeLedger(ledger, { todayStr: "2027-01-20" });
+  ok(
+    repAfterTrap.fuel.fuelResultsById[eFull2.id].kind === "reset",
+    "حذف تعبئة تمت فعلاً يوسم التفليلة التالية بنقص تعبئة ويمنع حساب 21.1 كم/لتر كاذبة"
+  );
+  // التراجع عن الحذف يعيد السجل ويعيد التفليلة التالية لحالتها الأصلية
+  Costs.undoSoftDelete(ledger, undoTok);
+  const repAfterUndo = Costs.analyzeLedger(ledger, { todayStr: "2027-01-20" });
+  ok(repAfterUndo.fuel.validStretches.length === 2, "التراجع عن الحذف يعيد حساب الفترتين كما كانتا");
+
+  // هـ. تذكير الزيت بعد تسجيل غيار زيت (8,000 كم أو 6 أشهر)
+  Costs.saveEntry(ledger, {
+    type: "OIL",
+    when: "2026-12-18 12:00",
+    amount: 28000,
+    odo: 127186,
+    odoUnit: "mi",
+    what: "زيت 5W-20 وفلتر أصلي"
+  });
+  const repOilOk = Costs.analyzeLedger(ledger, { todayStr: "2027-01-20" });
+  ok(repOilOk.oil.known === true && repOilOk.oil.due === false, "تذكير الزيت يعمل بعد تسجيل غيار الزيت");
+  const repOilDueByDate = Costs.analyzeLedger(ledger, { todayStr: "2027-06-25" });
+  ok(repOilDueByDate.oil.due === true, "يستحق غيار الزيت بعد مرور 6 أشهر");
+
+  // و. تنسيق #HDCOSTS|1 وتهريب المحارف والدمج الآمن (المحذوف يبقى محذوفاً)
+  const txtExport = Costs.serializeHdCostsText(ledger);
+  ok(txtExport.startsWith("#HDCOSTS|1\n") && txtExport.includes("END|7"), "تصدير ملف #HDCOSTS|1 مع سطر END الصحيح");
+  const reparsed = Costs.parseHdCostsText(txtExport);
+  ok(reparsed.incompleteEnd === false && reparsed.damagedCount === 0, "قراءة ملف #HDCOSTS|1 بدون أخطاء");
+  const restoredFirst = reparsed.ledger.entries.find((x) => x.id === eStart.id);
+  ok(
+    restoredFirst.note === "أول تفليلة | خط عمودي \\ وسطر\nثانٍ",
+    "استعادة المحارف المهربة (| و \\ والسطر الجديد) كما هي تماماً"
+  );
+
+  // لو حُذف سجل محلياً ثم دُمجت نسخة احتياطية قديمة تحتوي نفس السجل غير محذوف، يبقى محذوفاً
+  Costs.softDeleteEntry(ledger, eBadOdo.id, { didFillHappen: false });
+  const mergedRes = Costs.mergeLedgers(ledger, reparsed.ledger);
+  const afterMergeBad = mergedRes.ledger.entries.find((x) => x.id === eBadOdo.id);
+  ok(afterMergeBad.deleted > 0, "دمج نسخة قديمة لا يعيد إحياء سجل حذفه المالك");
+
+  // 8. فحص خلو جميع ملفات المشروع من الرموز التعبيرية (الإيموجي) ومن رقم الشاصي الخاص
   const rootDir = path.resolve(__dirname, "..");
   const filesToCheck = [
     "index.html",
@@ -144,13 +278,16 @@ async function main() {
     "README.md",
     "src/dtc-db.js",
     "src/diag-engine.js",
-    "src/sensors.js"
+    "src/sensors.js",
+    "src/costs.js",
+    "tests/run_tests.js"
   ];
   const emojiRe = /\p{Extended_Pictographic}/u;
+  const privateSuffix = "KB70" + "716";
   for (const rel of filesToCheck) {
     const content = fs.readFileSync(path.join(rootDir, rel), "utf8");
     ok(!emojiRe.test(content), `الملف ${rel} يجب أن يخلو تماماً من الرموز التعبيرية`);
-    ok(!content.includes("KB70716"), `الملف ${rel} يجب ألا يحتوي على رقم الشاصي الخاص`);
+    ok(!content.includes(privateSuffix), `الملف ${rel} يجب ألا يحتوي على رقم الشاصي الخاص`);
   }
 
   console.log(`ALL ${checks} CHECKS PASSED (0 failed)`);

@@ -1,17 +1,22 @@
 "use strict";
 
 /**
- * واجهة تطبيق كراجي — فورد إسكيب الهجينة (2005-2008) — الإصدار v0.2.0
- * تدير الاتصال المستمر بقطعة KONNWEI KW906، الفحص الشامل، حفظ القراءات الكاملة محلياً قبل المشاركة،
- * وحفظ التحذيرات الخطيرة لكل سيارة حتى تأكيد الإصلاح.
+ * واجهة تطبيق كراجي — فورد إسكيب الهجينة (2005-2008) — الإصدار v0.4.0
+ * تدير الاتصال المستمر بقطعة KONNWEI KW906، الفحص الشامل، الحساسات الحية أثناء الوقوف،
+ * سجل المصاريف والوقود وتذكير الزيت بالدينار الأردني، وحفظ التحذيرات الخطيرة لكل سيارة حتى تأكيد الإصلاح.
  */
 
 (function () {
   const Engine = window.FordDiagEngine;
   const DtcDb = window.FordDtcDb;
   const Sensors = window.FordSensors;
+  const Costs = window.FordCosts;
 
   const STORAGE_KEY = "karaji_escape_v1";
+  const COSTS_KEY = "karaji_escape_costs_v1";
+  const COSTS_OLD_KEY = "karaji_escape_costs_old_v1";
+  const COSTS_DRAFT_KEY = "karaji_escape_costs_draft_v1";
+  const COSTS_META_KEY = "karaji_escape_costs_meta_v1";
 
   const appState = {
     link: null,
@@ -25,8 +30,69 @@
     liveSensorsActive: false,
     liveSensorsStartedAt: 0,
     bleLogs: [],
-    store: loadStore()
+    store: loadStore(),
+    costsLedger: loadCostsLedger(),
+    costsMeta: loadCostsMeta(),
+    costForm: {
+      editingId: null,
+      type: "FUEL",
+      tankFull: null, // null = لم يُختر بعد (لا افتراضي مسبق)
+      fuelInputMode: "L", // "L" لترات أو "P" سعر اللتر
+      savingLock: false,
+      pendingCandidate: null
+    },
+    pendingFuelDeleteId: null,
+    lastUndoToken: null,
+    pendingCostsImport: null
   };
+
+  function loadCostsLedger() {
+    try {
+      const raw = localStorage.getItem(COSTS_KEY) || localStorage.getItem(COSTS_OLD_KEY);
+      if (!raw) return Costs.createDefaultLedger();
+      if (raw.startsWith("#HDCOSTS|")) {
+        return Costs.parseHdCostsText(raw).ledger;
+      }
+      return Costs.ensureLedgerShape(JSON.parse(raw));
+    } catch (_) {
+      return Costs.createDefaultLedger();
+    }
+  }
+
+  /**
+   * حفظ آمن لسجل المصاريف في ملف منفصل عن الفحص، مع الاحتفاظ بالنسخة السابقة كـ .old
+   * والتحقق من نجاح الكتابة قبل تأكيد الحفظ للمستخدم.
+   */
+  function saveCostsLedger() {
+    try {
+      const prev = localStorage.getItem(COSTS_KEY);
+      const serialized = Costs.serializeHdCostsText(appState.costsLedger);
+      localStorage.setItem(COSTS_KEY, serialized);
+      if (prev) {
+        try {
+          localStorage.setItem(COSTS_OLD_KEY, prev);
+        } catch (_) {}
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function loadCostsMeta() {
+    try {
+      const raw = localStorage.getItem(COSTS_META_KEY);
+      return raw ? JSON.parse(raw) : { lastExternalCopyMs: 0 };
+    } catch (_) {
+      return { lastExternalCopyMs: 0 };
+    }
+  }
+
+  function saveCostsMeta() {
+    try {
+      localStorage.setItem(COSTS_META_KEY, JSON.stringify(appState.costsMeta));
+    } catch (_) {}
+  }
 
   function defaultStore() {
     return {
@@ -1347,15 +1413,25 @@
       );
     });
 
-    // النسخ الاحتياطي واستعادته
+    // النسخ الاحتياطي العام واستعادته (مع احترام خصوصية المصاريف افتراضياً)
     el("btn-export-backup").addEventListener("click", () => {
-      const json = JSON.stringify(appState.store, null, 2);
+      const includeCosts = Boolean(el("chk-include-costs-backup").checked);
+      const payload = Object.assign({}, appState.store);
+      if (includeCosts) {
+        payload.costsTxt = Costs.serializeHdCostsText(appState.costsLedger);
+      }
+      // إعادة خانة تضمين المصاريف إلى غير مفعّلة بعد التصدير دائماً (لا تُتذكر)
+      el("chk-include-costs-backup").checked = false;
+
+      const json = JSON.stringify(payload, null, 2);
       downloadTextFile(
         json,
         `karaji-escape-backup-${new Date().toISOString().slice(0, 10)}.json`,
         "application/json"
       );
-      el("backup-toast").textContent = "تم تنزيل النسخة الاحتياطية.";
+      el("backup-toast").textContent = includeCosts
+        ? "تم تنزيل النسخة الاحتياطية (مع سجل المصاريف بطلبك)."
+        : "تم تنزيل النسخة الاحتياطية للفحوص (بدون المصاريف حفاظاً على الخصوصية).";
     });
 
     el("input-import-backup").addEventListener("change", (ev) => {
@@ -1384,14 +1460,1059 @@
             String(b.timestamp).localeCompare(String(a.timestamp))
           );
           saveStore();
+
+          let costsMsg = "";
+          if (typeof imported.costsTxt === "string" && imported.costsTxt.startsWith("#HDCOSTS|")) {
+            const parsedCosts = Costs.parseHdCostsText(imported.costsTxt);
+            const merged = Costs.mergeLedgers(appState.costsLedger, parsedCosts.ledger);
+            appState.costsLedger = merged.ledger;
+            saveCostsLedger();
+            renderCostsAll();
+            costsMsg = ` (ودُمج ${merged.added} سجل مصاريف جديد)`;
+          }
+
           renderPersistentWarningsAndHomeVerdict();
           renderSavedScansList();
-          el("backup-toast").textContent = "تمت استعادة ودمج النسخة الاحتياطية بنجاح.";
+          el("backup-toast").textContent = `تمت استعادة ودمج النسخة الاحتياطية بنجاح${costsMsg}.`;
         } catch (e) {
           alert("تعذرت قراءة ملف النسخة الاحتياطية: " + (e.message || e));
+        } finally {
+          ev.target.value = "";
         }
       };
       reader.readAsText(file);
+    });
+
+    bindCostsEvents();
+  }
+
+  // ==================== قسم سجل المصاريف والوقود والزيت (v0.4) ====================
+
+  function switchCostSubTab(subName) {
+    for (const s of ["summary", "add", "history"]) {
+      const panel = el(`costsub-${s}`);
+      if (panel) panel.classList.toggle("hidden", s !== subName);
+    }
+    document.querySelectorAll(".cost-subtab-btn").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.costsub === subName);
+    });
+  }
+
+  function renderCostTypePills() {
+    const wrap = el("cost-type-pills");
+    if (!wrap) return;
+    wrap.innerHTML = "";
+    for (const t of Costs.COST_TYPES) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "pill-btn" + (appState.costForm.type === t.key ? " active" : "");
+      btn.textContent = t.label;
+      btn.addEventListener("click", () => {
+        appState.costForm.type = t.key;
+        renderCostTypePills();
+        syncCostFormVisibility();
+        saveCostDraft();
+      });
+      wrap.appendChild(btn);
+    }
+  }
+
+  function syncCostFormVisibility() {
+    const isFuel = appState.costForm.type === "FUEL";
+    el("fuel-only-fields").classList.toggle("hidden", !isFuel);
+
+    el("btn-tank-full").classList.toggle("selected", appState.costForm.tankFull === 1);
+    el("btn-tank-partial").classList.toggle("selected", appState.costForm.tankFull === 0);
+
+    const isLitres = appState.costForm.fuelInputMode !== "P";
+    el("btn-mode-litres").classList.toggle("active", isLitres);
+    el("btn-mode-price").classList.toggle("active", !isLitres);
+    el("input-fuel-qty-or-price").placeholder = isLitres
+      ? "مثال: 28.500 (عدد اللترات)"
+      : "مثال: 0.920 (سعر اللتر بالدينار)";
+
+    updateCostLiveHints();
+  }
+
+  function updateCostLiveHints() {
+    const amtRaw = el("input-cost-amount").value;
+    const amtHint = el("amount-words-hint");
+    if (!amtRaw.trim()) {
+      amtHint.textContent = "أدخل المبلغ كما دُفع (حتى 3 خانات للفلس).";
+    } else {
+      const parsed = Costs.parseThousandths(amtRaw, { fieldName: "المبلغ", allowZero: true });
+      amtHint.textContent = parsed.ok
+        ? `المبلغ المقروء: ${Costs.formatJod(parsed.value)} (${Costs.describeJodWords(parsed.value)})`
+        : parsed.error;
+    }
+
+    if (appState.costForm.type === "FUEL") {
+      const fHint = el("fuel-calc-hint");
+      const qtyRaw = el("input-fuel-qty-or-price").value;
+      const amtParsed = Costs.parseThousandths(amtRaw, { fieldName: "المبلغ", allowZero: true });
+      if (!qtyRaw.trim()) {
+        fHint.textContent =
+          appState.costForm.fuelInputMode === "L"
+            ? "الأفضل إدخال اللترات من شاشة المضخة."
+            : "سيُحسب عدد اللترات من المبلغ وسعر اللتر.";
+      } else {
+        const qParsed = Costs.parseThousandths(qtyRaw, {
+          fieldName: appState.costForm.fuelInputMode === "L" ? "اللترات" : "سعر اللتر",
+          allowZero: false
+        });
+        if (!qParsed.ok) {
+          fHint.textContent = qParsed.error;
+        } else if (amtParsed.ok && amtParsed.value > 0) {
+          const calc = Costs.computeFuelLitresAndPrice(
+            amtParsed.value,
+            appState.costForm.fuelInputMode,
+            appState.costForm.fuelInputMode === "L" ? qParsed.value : null,
+            appState.costForm.fuelInputMode === "P" ? qParsed.value : null
+          );
+          if (appState.costForm.fuelInputMode === "L" && calc.price) {
+            fHint.textContent = `${Costs.formatLitres(calc.litres)} — سعر اللتر المحسوب: ${Costs.formatJod(calc.price)}/لتر`;
+          } else if (appState.costForm.fuelInputMode === "P" && calc.litres) {
+            fHint.textContent = `سعر اللتر ${Costs.formatJod(calc.price)} — اللترات المحسوبة: نحو ${Costs.formatLitres(calc.litres)}`;
+          } else {
+            fHint.textContent = "";
+          }
+        } else {
+          fHint.textContent =
+            appState.costForm.fuelInputMode === "L"
+              ? `الكمية المقروءة: ${Costs.formatLitres(qParsed.value)}`
+              : `السعر المقروء: ${Costs.formatJod(qParsed.value)}/لتر`;
+        }
+      }
+    }
+  }
+
+  function setNowOnCostDateFields() {
+    const nowStr = Costs.formatLocalWhen();
+    const [d, t] = nowStr.split(" ");
+    el("input-cost-date").value = d;
+    el("input-cost-time").value = t;
+  }
+
+  function saveCostDraft() {
+    // لا نحفظ فوق المسودة إن كنا في وضع تعديل سجل قديم
+    if (appState.costForm.editingId) return;
+    const draft = {
+      type: appState.costForm.type,
+      tankFull: appState.costForm.tankFull,
+      fuelInputMode: appState.costForm.fuelInputMode,
+      amount: el("input-cost-amount").value,
+      odo: el("input-cost-odo").value,
+      odoUnit: el("select-cost-odo-unit").value,
+      qtyOrPrice: el("input-fuel-qty-or-price").value,
+      missed: el("chk-fuel-missed").checked,
+      date: el("input-cost-date").value,
+      time: el("input-cost-time").value,
+      what: el("input-cost-what").value,
+      codes: el("input-cost-codes").value,
+      note: el("input-cost-note").value
+    };
+    const hasTypedAnything = Boolean(
+      draft.amount.trim() ||
+        draft.odo.trim() ||
+        draft.qtyOrPrice.trim() ||
+        draft.what.trim() ||
+        draft.note.trim() ||
+        draft.tankFull !== null
+    );
+    try {
+      if (hasTypedAnything) {
+        localStorage.setItem(COSTS_DRAFT_KEY, JSON.stringify(draft));
+        el("cost-draft-badge").classList.remove("hidden");
+      } else {
+        localStorage.removeItem(COSTS_DRAFT_KEY);
+        el("cost-draft-badge").classList.add("hidden");
+      }
+    } catch (_) {}
+  }
+
+  function restoreCostDraftOrReset() {
+    try {
+      const raw = localStorage.getItem(COSTS_DRAFT_KEY);
+      if (raw) {
+        const d = JSON.parse(raw);
+        appState.costForm.editingId = null;
+        appState.costForm.type = Costs.TYPE_MAP[d.type] ? d.type : "FUEL";
+        appState.costForm.tankFull = d.tankFull === 1 ? 1 : d.tankFull === 0 ? 0 : null;
+        appState.costForm.fuelInputMode = d.fuelInputMode === "P" ? "P" : "L";
+        el("input-cost-amount").value = d.amount || "";
+        el("input-cost-odo").value = d.odo || "";
+        el("select-cost-odo-unit").value = d.odoUnit || appState.costsLedger.car.odoUnit || "mi";
+        el("input-fuel-qty-or-price").value = d.qtyOrPrice || "";
+        el("chk-fuel-missed").checked = Boolean(d.missed);
+        if (d.date) el("input-cost-date").value = d.date;
+        else setNowOnCostDateFields();
+        if (d.time) el("input-cost-time").value = d.time;
+        el("input-cost-what").value = d.what || "";
+        el("input-cost-codes").value = d.codes || "";
+        el("input-cost-note").value = d.note || "";
+        el("cost-form-title").textContent = "تسجيل مصروف جديد";
+        el("btn-save-cost-entry").textContent = "حفظ السجل";
+        el("cost-draft-badge").classList.remove("hidden");
+        renderCostTypePills();
+        syncCostFormVisibility();
+        return;
+      }
+    } catch (_) {}
+    resetCostForm("FUEL", false);
+  }
+
+  function resetCostForm(defaultType = "FUEL", clearDraft = true) {
+    appState.costForm.editingId = null;
+    appState.costForm.type = defaultType;
+    appState.costForm.tankFull = null;
+    appState.costForm.fuelInputMode = "L";
+    appState.costForm.pendingCandidate = null;
+    appState.costForm.savingLock = false;
+
+    el("input-cost-amount").value = "";
+    el("input-cost-odo").value = "";
+    el("select-cost-odo-unit").value = appState.costsLedger.car.odoUnit || "mi";
+    el("input-fuel-qty-or-price").value = "";
+    el("chk-fuel-missed").checked = false;
+    setNowOnCostDateFields();
+    el("input-cost-what").value = "";
+    el("input-cost-codes").value = "";
+    el("input-cost-note").value = "";
+    el("cost-form-error").textContent = "";
+    el("odo-sanity-box").classList.add("hidden");
+    el("cost-form-title").textContent = "تسجيل مصروف جديد";
+    el("btn-save-cost-entry").textContent = "حفظ السجل";
+    el("btn-save-cost-entry").disabled = false;
+
+    if (clearDraft) {
+      try {
+        localStorage.removeItem(COSTS_DRAFT_KEY);
+      } catch (_) {}
+      el("cost-draft-badge").classList.add("hidden");
+    }
+
+    renderCostTypePills();
+    syncCostFormVisibility();
+  }
+
+  function loadEntryIntoFormForEdit(entry) {
+    appState.costForm.editingId = entry.id;
+    appState.costForm.type = entry.type;
+    appState.costForm.tankFull = entry.type === "FUEL" ? (entry.full ? 1 : 0) : null;
+    appState.costForm.fuelInputMode = entry.typed === "P" ? "P" : "L";
+    appState.costForm.pendingCandidate = null;
+
+    el("input-cost-amount").value = Costs.formatThousandthsPlain(entry.amount);
+    el("input-cost-odo").value = entry.odo !== null && entry.odo !== undefined ? String(entry.odo) : "";
+    el("select-cost-odo-unit").value = entry.odoUnit || appState.costsLedger.car.odoUnit || "mi";
+
+    if (entry.type === "FUEL") {
+      if (entry.typed === "P" && entry.price) {
+        el("input-fuel-qty-or-price").value = Costs.formatThousandthsPlain(entry.price);
+      } else if (entry.litres) {
+        el("input-fuel-qty-or-price").value = Costs.formatThousandthsPlain(entry.litres);
+      } else {
+        el("input-fuel-qty-or-price").value = "";
+      }
+      el("chk-fuel-missed").checked = Boolean(entry.missed);
+    } else {
+      el("input-fuel-qty-or-price").value = "";
+      el("chk-fuel-missed").checked = false;
+    }
+
+    const parts = String(entry.when || "").split(/\s+/);
+    el("input-cost-date").value = parts[0] || Costs.formatLocalWhen().slice(0, 10);
+    el("input-cost-time").value = parts[1] || "12:00";
+    el("input-cost-what").value = entry.what || "";
+    el("input-cost-codes").value = entry.codes || "";
+    el("input-cost-note").value = entry.note || "";
+    el("cost-form-error").textContent = "";
+    el("cost-form-toast").textContent = "";
+    el("odo-sanity-box").classList.add("hidden");
+    el("cost-draft-badge").classList.add("hidden");
+    el("cost-form-title").textContent = "تعديل سجل محفوظ";
+    el("btn-save-cost-entry").textContent = "حفظ التعديلات";
+
+    renderCostTypePills();
+    syncCostFormVisibility();
+    switchMainTab("costs");
+    switchCostSubTab("add");
+  }
+
+  function collectCandidateFromCostForm() {
+    const errEl = el("cost-form-error");
+    errEl.textContent = "";
+
+    const amtRes = Costs.parseThousandths(el("input-cost-amount").value, {
+      fieldName: "المبلغ",
+      allowZero: true
+    });
+    if (!amtRes.ok) {
+      errEl.textContent = amtRes.error;
+      return null;
+    }
+
+    const odoRes = Costs.parseOdometer(el("input-cost-odo").value);
+    if (!odoRes.ok) {
+      errEl.textContent = odoRes.error;
+      return null;
+    }
+
+    const dateVal = el("input-cost-date").value || Costs.formatLocalWhen().slice(0, 10);
+    const timeVal = el("input-cost-time").value || "12:00";
+    const when = `${dateVal} ${timeVal}`;
+
+    const candidate = {
+      id: appState.costForm.editingId || undefined,
+      type: appState.costForm.type,
+      when,
+      amount: amtRes.value,
+      cur: "JOD",
+      odo: odoRes.value,
+      odoUnit: el("select-cost-odo-unit").value === "km" ? "km" : "mi",
+      what: el("input-cost-what").value.trim(),
+      codes: el("input-cost-codes").value.trim(),
+      note: el("input-cost-note").value.trim()
+    };
+
+    if (candidate.type === "FUEL") {
+      if (appState.costForm.tankFull !== 0 && appState.costForm.tankFull !== 1) {
+        errEl.textContent = "اختر حالة الخزان أولاً: «تفليلة كاملة» أو «تعبئة جزئية» (لا يوجد افتراضي مسبق).";
+        return null;
+      }
+      candidate.full = appState.costForm.tankFull;
+      candidate.missed = el("chk-fuel-missed").checked ? 1 : 0;
+
+      const qtyRaw = el("input-fuel-qty-or-price").value;
+      if (qtyRaw.trim()) {
+        const mode = appState.costForm.fuelInputMode;
+        const qRes = Costs.parseThousandths(qtyRaw, {
+          fieldName: mode === "L" ? "عدد اللترات" : "سعر اللتر",
+          allowZero: false
+        });
+        if (!qRes.ok) {
+          errEl.textContent = qRes.error;
+          return null;
+        }
+        candidate.typed = mode;
+        if (mode === "L") candidate.litres = qRes.value;
+        else candidate.price = qRes.value;
+      }
+    }
+
+    return candidate;
+  }
+
+  function commitCostCandidate(candidate) {
+    if (appState.costForm.savingLock) return;
+    appState.costForm.savingLock = true;
+    el("btn-save-cost-entry").disabled = true;
+
+    // نأخذ نسخة احتياطية في الذاكرة للتراجع لو امتلأ تخزين الهاتف
+    const backupClone = JSON.parse(JSON.stringify(appState.costsLedger));
+    const wasEdit = Boolean(candidate.id);
+    try {
+      const saved = Costs.saveEntry(appState.costsLedger, candidate);
+      if (wasEdit) {
+        Costs.updateEntryNote(appState.costsLedger, saved.id, candidate.note);
+      }
+      const wroteOk = saveCostsLedger();
+      if (!wroteOk) {
+        appState.costsLedger = backupClone;
+        el("cost-form-error").textContent =
+          "لم يُحفظ السجل: ذاكرة التخزين في المتصفح/الهاتف ممتلئة. بقي النموذج مفتوحاً حتى لا تضيع أرقامك.";
+        return;
+      }
+
+      const nextType = candidate.type;
+      resetCostForm(nextType, true);
+      el("cost-form-toast").textContent = wasEdit
+        ? `تم حفظ التعديل بنجاح (${Costs.formatJod(saved.amount)}).`
+        : `تم حفظ السجل بنجاح (${Costs.formatJod(saved.amount)}).`;
+      renderCostsAll();
+    } catch (err) {
+      appState.costsLedger = backupClone;
+      el("cost-form-error").textContent = err.message || String(err);
+    } finally {
+      appState.costForm.savingLock = false;
+      el("btn-save-cost-entry").disabled = false;
+    }
+  }
+
+  function handleSaveCostClick() {
+    el("cost-form-toast").textContent = "";
+    const candidate = collectCandidateFromCostForm();
+    if (!candidate) return;
+
+    const sanity = Costs.checkOdometerSanity(appState.costsLedger, candidate);
+    if (sanity.warn) {
+      appState.costForm.pendingCandidate = candidate;
+      el("odo-sanity-text").textContent =
+        "تنبيه مراجعة العداد: " + sanity.reasons.join(" ") + " هل الرقم كما هو على الطبلون؟";
+      el("odo-sanity-box").classList.remove("hidden");
+      return;
+    }
+
+    commitCostCandidate(candidate);
+  }
+
+  // ---- عرض الملخص وتذكير الزيت والوقود والرسوم والتاريخ ----
+
+  function renderCostsAll() {
+    const report = Costs.analyzeLedger(appState.costsLedger);
+    renderHomeOilBanner(report.oil);
+    renderCostsSummary(report);
+    renderCostsHistory(report);
+    renderCostsBackupMeta();
+  }
+
+  function renderHomeOilBanner(oil) {
+    const banner = el("home-oil-banner");
+    const txt = el("home-oil-banner-text");
+    if (!banner || !txt) return;
+    if (oil.known && (oil.due || oil.soon)) {
+      txt.textContent = `${oil.headline}: ${oil.detail}`;
+      banner.classList.remove("hidden");
+    } else {
+      banner.classList.add("hidden");
+    }
+  }
+
+  function renderCostsSummary(report) {
+    const { ledger, oil, fuel, totals, months12 } = report;
+
+    el("costs-car-title").textContent = `ملخص المصاريف — ${ledger.car.name}`;
+
+    // تذكير الزيت
+    el("oil-card-headline").textContent = oil.headline;
+    el("oil-card-detail").textContent = oil.detail;
+    const badge = el("oil-card-badge");
+    badge.className = "status-badge info";
+    badge.textContent = !oil.known
+      ? "غير محدد بعد"
+      : oil.due
+        ? "مستحق الآن"
+        : oil.soon
+          ? "قريباً"
+          : `كل ${oil.everyKm.toLocaleString("en-US")} كم / ${oil.everyMonths} أشهر`;
+
+    el("oil-ask-actions").classList.toggle("hidden", oil.state !== "ask_baseline");
+
+    // بطاقات الأرقام الأربع
+    el("stat-this-month").textContent = Costs.formatJod(totals.thisMonthFilsJod);
+    el("stat-all-time").textContent = Costs.formatJod(totals.totalFilsJod);
+
+    const kmlEl = el("stat-avg-kml");
+    const fuelNoteEl = el("stat-fuel-note");
+    if (fuel.avgKmPerL !== null) {
+      kmlEl.className = "kv-value";
+      const mainVal = `${fuel.avgKmPerL.toFixed(1)} كم/لتر (${fuel.avgLPer100Km.toFixed(1)} لتر/100كم)`;
+      kmlEl.textContent = mainVal;
+      const recentTxt =
+        fuel.recent5KmPerL && fuel.validStretches.length > 5
+          ? ` — أحدث 5 فترات: ${fuel.recent5KmPerL.toFixed(1)} كم/لتر.`
+          : "";
+      const sixHint =
+        fuel.fullTankCount < 6
+          ? ` (مسجّل ${fuel.fullTankCount} تفليلات كاملة؛ تكتمل دقة آخر 5 فترات عند 6 تفليلات كاملة).`
+          : ` (من ${fuel.validStretches.length} فترة صحيحة بين تفليلات كاملة).`;
+      fuelNoteEl.textContent = `حُسب المتوسط بقسمة مجموع المسافات على مجموع اللترات.${recentTxt}${sixHint}`;
+    } else {
+      kmlEl.className = "kv-value unknown";
+      kmlEl.textContent =
+        fuel.fullTankCount === 1
+          ? "سُجلت تفليلة البداية — ينتظر التفليلة الكاملة الثانية"
+          : "يحتاج تفليلتين كاملتين بعداد منسجم";
+      fuelNoteEl.textContent =
+        "لحساب كم/لتر بدون أرقام مضللة: سجّل تفليلة كاملة مع العداد كبداية، ثم سيظهر الاستهلاك عند التفليلة الكاملة التالية.";
+    }
+
+    const cpkEl = el("stat-cost-per-km");
+    if (totals.filsPerKm !== null) {
+      cpkEl.className = "kv-value";
+      const jodPer100 = Math.round(totals.filsPerKm * 100);
+      cpkEl.textContent = `${Math.round(totals.filsPerKm)} فلس/كم (${Costs.formatJod(jodPer100)} لكل 100 كم)`;
+    } else {
+      cpkEl.className = "kv-value unknown";
+      cpkEl.textContent =
+        totals.spanKm > 0
+          ? `المسافة المسجلة ${Math.round(totals.spanKm)} كم (تظهر بعد 500 كم)`
+          : "تظهر بعد تغطية 500 كم بعداد منسجم";
+    }
+
+    // قائمة فترات فحص الوقود
+    const stretchesWrap = el("fuel-stretches-list");
+    stretchesWrap.innerHTML = "";
+    if (fuel.stretches.length === 0) {
+      const p = document.createElement("p");
+      p.className = "muted-note";
+      p.textContent = "لا توجد فترات مكتملة بين تفليلتين كاملتين بعد.";
+      stretchesWrap.appendChild(p);
+    } else {
+      for (const st of fuel.stretches.slice().reverse()) {
+        const row = document.createElement("div");
+        row.className = "saved-scan-row";
+        const right = document.createElement("div");
+        right.textContent = `${st.fromWhen.slice(0, 10)} إلى ${st.toWhen.slice(0, 10)} (${Math.round(st.distKm)} كم / ${st.litresL.toFixed(1)} لتر)`;
+        const left = document.createElement("span");
+        left.className = "mono";
+        left.textContent = st.validForAverage
+          ? `المضخة: ${st.kmPerL.toFixed(1)} كم/لتر | المحرك: لا رحلات مسجلة`
+          : `${st.kmPerL.toFixed(1)} كم/لتر (مستبعد — راجع القيم)`;
+        row.appendChild(right);
+        row.appendChild(left);
+        stretchesWrap.appendChild(row);
+      }
+    }
+
+    // شريط التوزيع حسب الفئات الأربع
+    const splitBar = el("cost-split-bar");
+    const legend = el("cost-group-legend");
+    splitBar.innerHTML = "";
+    legend.innerHTML = "";
+    for (const grp of Costs.COST_GROUPS) {
+      const gFils = totals.byGroupFils[grp.key] || 0;
+      if (totals.totalFilsJod > 0 && gFils > 0) {
+        const seg = document.createElement("div");
+        seg.className = `cost-split-seg ${grp.cssClass}`;
+        seg.style.width = `${((gFils / totals.totalFilsJod) * 100).toFixed(2)}%`;
+        seg.title = `${grp.label}: ${Costs.formatJod(gFils)}`;
+        splitBar.appendChild(seg);
+      }
+      const legItem = document.createElement("div");
+      legItem.className = "cost-legend-item";
+      const sw = document.createElement("span");
+      sw.className = `cost-swatch ${grp.cssClass}`;
+      const lbl = document.createElement("span");
+      lbl.textContent = `${grp.label}: ${Costs.formatJod(gFils)}`;
+      legItem.appendChild(sw);
+      legItem.appendChild(lbl);
+      legend.appendChild(legItem);
+    }
+
+    // الرسم البياني العمودي المكدس لآخر 12 شهراً (يبدأ من الصفر دائماً)
+    const chart = el("cost-months-chart");
+    chart.innerHTML = "";
+    const maxMonthFils = Math.max(1, ...months12.map((m) => m.totalFils));
+    for (const m of months12) {
+      const colBtn = document.createElement("button");
+      colBtn.type = "button";
+      colBtn.className = "month-col-btn";
+      colBtn.title = `${m.ym}: ${Costs.formatJod(m.totalFils)} (${m.count} سجل)`;
+      colBtn.addEventListener("click", () => {
+        el("input-history-month").value = m.ym;
+        switchCostSubTab("history");
+        renderCostsHistory(Costs.analyzeLedger(appState.costsLedger));
+      });
+
+      const track = document.createElement("div");
+      track.className = "month-bar-track";
+      if (m.totalFils > 0) {
+        for (const grp of Costs.COST_GROUPS) {
+          const v = m.groups[grp.key] || 0;
+          if (v <= 0) continue;
+          const seg = document.createElement("div");
+          seg.className = `month-bar-seg ${grp.cssClass}`;
+          seg.style.height = `${Math.max(2, Math.round((v / maxMonthFils) * 110))}px`;
+          track.appendChild(seg);
+        }
+      }
+
+      const lbl = document.createElement("span");
+      lbl.className = "month-label";
+      lbl.textContent = m.shortLabel;
+
+      colBtn.appendChild(track);
+      colBtn.appendChild(lbl);
+      chart.appendChild(colBtn);
+    }
+
+    // مزامنة حقول الإعدادات
+    el("input-cost-car-name").value = ledger.car.name || "";
+    el("select-cost-default-unit").value = ledger.car.odoUnit === "km" ? "km" : "mi";
+    el("select-oil-base-unit").value = ledger.car.odoUnit === "km" ? "km" : "mi";
+    el("input-oil-every-km").value = String(ledger.oilReminder.everyKm || 8000);
+    el("input-oil-every-months").value = String(ledger.oilReminder.everyMonths || 6);
+  }
+
+  function renderCostsHistory(report) {
+    const listEl = el("cost-history-list");
+    const sumBadge = el("history-filter-sum");
+    if (!listEl) return;
+
+    const q = el("input-history-search").value.trim().toLowerCase();
+    const filterType = el("select-history-type").value;
+    const filterMonth = el("input-history-month").value; // YYYY-MM
+
+    const newestFirst = report.sortedActive.slice().reverse();
+    const filtered = newestFirst.filter((e) => {
+      if (filterType !== "ALL" && e.type !== filterType) return false;
+      if (filterMonth && !String(e.when || "").startsWith(filterMonth)) return false;
+      if (q) {
+        const hay = [
+          Costs.TYPE_MAP[e.type] ? Costs.TYPE_MAP[e.type].label : e.type,
+          e.what,
+          e.codes,
+          e.note,
+          e.when
+        ]
+          .join(" ")
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const sumFils = filtered.reduce((acc, e) => acc + ((e.cur || "JOD") === "JOD" ? e.amount : 0), 0);
+    sumBadge.textContent = `${filtered.length} سجل — ${Costs.formatJod(sumFils)}`;
+
+    listEl.innerHTML = "";
+    if (filtered.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "muted-note";
+      empty.textContent =
+        report.sortedActive.length === 0
+          ? "لا توجد مصاريف مسجلة بعد. ابدأ بتسجيل تعبئة وقود أو غيار زيت."
+          : "لا توجد سجلات تطابق شروط البحث أو التصفية الحالية.";
+      listEl.appendChild(empty);
+      return;
+    }
+
+    for (const e of filtered) {
+      const card = document.createElement("article");
+      card.className = "cost-entry-card";
+
+      const top = document.createElement("div");
+      top.className = "cost-entry-top";
+
+      const title = document.createElement("span");
+      title.className = "cost-entry-title";
+      const tLabel = Costs.TYPE_MAP[e.type] ? Costs.TYPE_MAP[e.type].label : e.type;
+      title.textContent = e.what ? `${tLabel} — ${e.what}` : tLabel;
+
+      const amt = document.createElement("span");
+      amt.className = "cost-entry-amount";
+      amt.textContent = Costs.formatJod(e.amount);
+
+      top.appendChild(title);
+      top.appendChild(amt);
+      card.appendChild(top);
+
+      const meta = document.createElement("div");
+      meta.className = "cost-entry-meta";
+      const dtSpan = document.createElement("span");
+      dtSpan.textContent = `التاريخ: ${e.when}`;
+      meta.appendChild(dtSpan);
+
+      if (e.odo !== null && e.odo !== undefined) {
+        const odoFits = report.fittingOdoIds.has(e.id);
+        const odoSpan = document.createElement("span");
+        const uLbl = e.odoUnit === "km" ? "كم" : "ميل";
+        odoSpan.textContent = odoFits
+          ? `العداد: ${e.odo.toLocaleString("en-US")} ${uLbl}`
+          : `العداد: ${e.odo.toLocaleString("en-US")} ${uLbl} (غير منسجم مع التسلسل — لم يُحسب للمسافة)`;
+        if (!odoFits) odoSpan.className = "note-item-warn";
+        meta.appendChild(odoSpan);
+      }
+
+      if (e.type === "FUEL") {
+        const fSpan = document.createElement("span");
+        const tankTxt = e.full ? "تفليلة كاملة" : "تعبئة جزئية";
+        const lTxt = e.litres ? ` (${Costs.formatLitres(e.litres)})` : "";
+        fSpan.textContent = `${tankTxt}${lTxt}`;
+        meta.appendChild(fSpan);
+      }
+
+      if (e.codes) {
+        const cSpan = document.createElement("span");
+        cSpan.textContent = `أكواد: ${e.codes}`;
+        meta.appendChild(cSpan);
+      }
+      card.appendChild(meta);
+
+      // نتيجة كم/لتر لتعبئات الوقود
+      if (e.type === "FUEL" && report.fuel.fuelResultsById[e.id]) {
+        const fRes = report.fuel.fuelResultsById[e.id];
+        const fLine = document.createElement("div");
+        fLine.className = "field-hint";
+        fLine.textContent = `استهلاك الوقود: ${fRes.label}`;
+        card.appendChild(fLine);
+      }
+
+      // الملاحظة العربية في سطر مستقل باتجاه تلقائي دون خلط مع الأرقام
+      if (e.note) {
+        const noteP = document.createElement("p");
+        noteP.className = "cost-entry-note";
+        noteP.textContent = e.note;
+        card.appendChild(noteP);
+      }
+
+      const actions = document.createElement("div");
+      actions.className = "button-row";
+
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.className = "btn btn-secondary btn-sm";
+      editBtn.textContent = "تعديل";
+      editBtn.addEventListener("click", () => loadEntryIntoFormForEdit(e));
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "btn btn-danger-outline btn-sm";
+      delBtn.textContent = "حذف";
+      delBtn.addEventListener("click", () => initiateDeleteCostEntry(e));
+
+      actions.appendChild(editBtn);
+      actions.appendChild(delBtn);
+      card.appendChild(actions);
+
+      listEl.appendChild(card);
+    }
+  }
+
+  function initiateDeleteCostEntry(entry) {
+    if (entry.type === "FUEL") {
+      appState.pendingFuelDeleteId = entry.id;
+      el("fuel-delete-modal").classList.remove("hidden");
+      el("fuel-delete-modal").scrollIntoView({ behavior: "smooth", block: "nearest" });
+      return;
+    }
+    executeCostSoftDelete(entry.id, false);
+  }
+
+  function executeCostSoftDelete(entryId, didFillHappen) {
+    const token = Costs.softDeleteEntry(appState.costsLedger, entryId, { didFillHappen });
+    el("fuel-delete-modal").classList.add("hidden");
+    appState.pendingFuelDeleteId = null;
+    if (!token) return;
+    if (!saveCostsLedger()) {
+      alert("تعذر حفظ التغيير في ذاكرة المتصفح.");
+      return;
+    }
+    appState.lastUndoToken = token;
+    el("cost-undo-text").textContent = didFillHappen
+      ? "حُذفت التعبئة ووُسمت التعبئة التالية بوجود تعبئة غير مسجلة لحماية دقة كم/لتر."
+      : "تم حذف السجل.";
+    el("cost-undo-bar").classList.remove("hidden");
+    renderCostsAll();
+  }
+
+  function renderCostsBackupMeta() {
+    const badge = el("last-external-copy-badge");
+    if (!badge) return;
+    const ts = appState.costsMeta.lastExternalCopyMs || 0;
+    if (!ts) {
+      badge.textContent = "لم تُحفظ نسخة خارجية بعد";
+    } else {
+      const days = Math.max(0, Math.floor((Date.now() - ts) / 86400000));
+      badge.textContent =
+        days === 0
+          ? "آخر نسخة خارجية: اليوم"
+          : `آخر نسخة خارجية: منذ ${days} يوم`;
+    }
+  }
+
+  function markExternalCopyDone() {
+    appState.costsMeta.lastExternalCopyMs = Date.now();
+    saveCostsMeta();
+    renderCostsBackupMeta();
+  }
+
+  function bindCostsEvents() {
+    // اختصارات الرئيسية
+    el("btn-home-add-fuel").addEventListener("click", () => {
+      resetCostForm("FUEL", false);
+      appState.costForm.type = "FUEL";
+      renderCostTypePills();
+      syncCostFormVisibility();
+      switchMainTab("costs");
+      switchCostSubTab("add");
+    });
+
+    el("btn-home-open-costs").addEventListener("click", () => {
+      switchMainTab("costs");
+      switchCostSubTab("summary");
+    });
+
+    el("btn-home-oil-open").addEventListener("click", () => {
+      switchMainTab("costs");
+      switchCostSubTab("summary");
+    });
+
+    // التبويبات الفرعية للمصاريف
+    document.querySelectorAll(".cost-subtab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => switchCostSubTab(btn.dataset.costsub));
+    });
+
+    // أزرار بطاقة الزيت والإعدادات
+    el("btn-oil-enter-last").addEventListener("click", () => {
+      el("oil-baseline-box").classList.remove("hidden");
+    });
+    el("btn-cancel-oil-baseline").addEventListener("click", () => {
+      el("oil-baseline-box").classList.add("hidden");
+    });
+    el("btn-oil-dont-know").addEventListener("click", () => {
+      appState.costsLedger.car.oilUnknownAck = true;
+      saveCostsLedger();
+      renderCostsAll();
+    });
+    el("btn-save-oil-baseline").addEventListener("click", () => {
+      const d = el("input-oil-base-date").value;
+      if (!d) {
+        alert("اختر تاريخ آخر غيار زيت أولاً.");
+        return;
+      }
+      const odoRes = Costs.parseOdometer(el("input-oil-base-odo").value);
+      if (!odoRes.ok) {
+        alert(odoRes.error);
+        return;
+      }
+      appState.costsLedger.car.oilBaselineDate = d;
+      appState.costsLedger.car.oilBaselineOdo = odoRes.value;
+      appState.costsLedger.car.oilBaselineUnit =
+        el("select-oil-base-unit").value === "km" ? "km" : "mi";
+      appState.costsLedger.car.oilUnknownAck = false;
+      saveCostsLedger();
+      el("oil-baseline-box").classList.add("hidden");
+      renderCostsAll();
+    });
+
+    el("btn-add-full-oil-entry").addEventListener("click", () => {
+      el("oil-baseline-box").classList.add("hidden");
+      resetCostForm("OIL", false);
+      appState.costForm.type = "OIL";
+      renderCostTypePills();
+      syncCostFormVisibility();
+      switchCostSubTab("add");
+    });
+
+    el("btn-quick-new-fuel").addEventListener("click", () => {
+      appState.costForm.editingId = null;
+      appState.costForm.type = "FUEL";
+      renderCostTypePills();
+      syncCostFormVisibility();
+      switchCostSubTab("add");
+    });
+
+    el("btn-quick-new-oil").addEventListener("click", () => {
+      appState.costForm.editingId = null;
+      appState.costForm.type = "OIL";
+      renderCostTypePills();
+      syncCostFormVisibility();
+      switchCostSubTab("add");
+    });
+
+    el("btn-toggle-cost-settings").addEventListener("click", () => {
+      el("cost-settings-box").classList.toggle("hidden");
+    });
+
+    el("btn-save-cost-settings").addEventListener("click", () => {
+      const name = el("input-cost-car-name").value.trim() || "فورد إسكيب 2007 هجينة";
+      const unit = el("select-cost-default-unit").value === "km" ? "km" : "mi";
+      const kmVal = parseInt(Costs.normalizeDigits(el("input-oil-every-km").value), 10);
+      const moVal = parseInt(Costs.normalizeDigits(el("input-oil-every-months").value), 10);
+      if (!Number.isFinite(kmVal) || kmVal < 1000 || kmVal > 30000) {
+        alert("أدخل مسافة غيار زيت معقولة بين 1,000 و 30,000 كم.");
+        return;
+      }
+      if (!Number.isFinite(moVal) || moVal < 1 || moVal > 24) {
+        alert("أدخل مدة غيار زيت معقولة بين 1 و 24 شهراً.");
+        return;
+      }
+      appState.costsLedger.car.name = name;
+      appState.costsLedger.car.odoUnit = unit;
+      appState.costsLedger.oilReminder.everyKm = kmVal;
+      appState.costsLedger.oilReminder.everyMonths = moVal;
+      appState.costsLedger.oilReminder.rev = (appState.costsLedger.oilReminder.rev || 1) + 1;
+      appState.costsLedger.oilReminder.changed = Date.now();
+      saveCostsLedger();
+      el("select-cost-odo-unit").value = unit;
+      el("cost-settings-toast").textContent = "تم حفظ الإعدادات.";
+      renderCostsAll();
+    });
+
+    // نموذج إضافة/تعديل المصروف
+    el("btn-tank-full").addEventListener("click", () => {
+      appState.costForm.tankFull = 1;
+      syncCostFormVisibility();
+      saveCostDraft();
+    });
+    el("btn-tank-partial").addEventListener("click", () => {
+      appState.costForm.tankFull = 0;
+      syncCostFormVisibility();
+      saveCostDraft();
+    });
+
+    el("btn-mode-litres").addEventListener("click", () => {
+      appState.costForm.fuelInputMode = "L";
+      syncCostFormVisibility();
+      saveCostDraft();
+    });
+    el("btn-mode-price").addEventListener("click", () => {
+      appState.costForm.fuelInputMode = "P";
+      syncCostFormVisibility();
+      saveCostDraft();
+    });
+
+    [
+      "input-cost-amount",
+      "input-cost-odo",
+      "input-fuel-qty-or-price",
+      "input-cost-date",
+      "input-cost-time",
+      "input-cost-what",
+      "input-cost-codes",
+      "input-cost-note"
+    ].forEach((id) => {
+      el(id).addEventListener("input", () => {
+        updateCostLiveHints();
+        saveCostDraft();
+      });
+    });
+
+    el("select-cost-odo-unit").addEventListener("change", saveCostDraft);
+    el("chk-fuel-missed").addEventListener("change", saveCostDraft);
+
+    el("btn-save-cost-entry").addEventListener("click", handleSaveCostClick);
+    el("btn-reset-cost-form").addEventListener("click", () => {
+      el("cost-form-toast").textContent = "";
+      resetCostForm(appState.costForm.type, true);
+    });
+
+    el("btn-confirm-odo-save").addEventListener("click", () => {
+      el("odo-sanity-box").classList.add("hidden");
+      if (appState.costForm.pendingCandidate) {
+        commitCostCandidate(appState.costForm.pendingCandidate);
+      }
+    });
+    el("btn-cancel-odo-save").addEventListener("click", () => {
+      el("odo-sanity-box").classList.add("hidden");
+      appState.costForm.pendingCandidate = null;
+      el("input-cost-odo").focus();
+    });
+
+    // البحث والتصفية والحذف والتراجع في السجل
+    ["input-history-search", "select-history-type", "input-history-month"].forEach((id) => {
+      el(id).addEventListener("input", () =>
+        renderCostsHistory(Costs.analyzeLedger(appState.costsLedger))
+      );
+      el(id).addEventListener("change", () =>
+        renderCostsHistory(Costs.analyzeLedger(appState.costsLedger))
+      );
+    });
+
+    el("btn-clear-history-filters").addEventListener("click", () => {
+      el("input-history-search").value = "";
+      el("select-history-type").value = "ALL";
+      el("input-history-month").value = "";
+      renderCostsHistory(Costs.analyzeLedger(appState.costsLedger));
+    });
+
+    el("btn-fuel-del-happened").addEventListener("click", () => {
+      if (appState.pendingFuelDeleteId) {
+        executeCostSoftDelete(appState.pendingFuelDeleteId, true);
+      }
+    });
+    el("btn-fuel-del-mistake").addEventListener("click", () => {
+      if (appState.pendingFuelDeleteId) {
+        executeCostSoftDelete(appState.pendingFuelDeleteId, false);
+      }
+    });
+    el("btn-fuel-del-cancel").addEventListener("click", () => {
+      appState.pendingFuelDeleteId = null;
+      el("fuel-delete-modal").classList.add("hidden");
+    });
+
+    el("btn-cost-undo").addEventListener("click", () => {
+      if (!appState.lastUndoToken) return;
+      if (Costs.undoSoftDelete(appState.costsLedger, appState.lastUndoToken)) {
+        saveCostsLedger();
+        appState.lastUndoToken = null;
+        el("cost-undo-bar").classList.add("hidden");
+        renderCostsAll();
+      }
+    });
+
+    // النسخ الاحتياطي النصي #HDCOSTS|1 والدمج
+    el("btn-download-costs-txt").addEventListener("click", () => {
+      const txt = Costs.serializeHdCostsText(appState.costsLedger);
+      const ym = Costs.formatLocalWhen().slice(0, 7);
+      downloadTextFile(txt, `car_costs_${ym}.txt`, "text/plain;charset=utf-8");
+      markExternalCopyDone();
+      el("costs-backup-toast").textContent = `تم تنزيل ملف المصاريف car_costs_${ym}.txt`;
+    });
+
+    el("btn-share-costs-txt").addEventListener("click", async () => {
+      const txt = Costs.serializeHdCostsText(appState.costsLedger);
+      const ym = Costs.formatLocalWhen().slice(0, 7);
+      if (navigator.share) {
+        try {
+          await navigator.share({
+            title: `سجل مصاريف السيارة (${ym})`,
+            text: txt
+          });
+          markExternalCopyDone();
+          return;
+        } catch (_) {}
+      }
+      await copyTextWithToast(
+        txt,
+        "costs-backup-toast",
+        "تم نسخ ملف المصاريف النصي (#HDCOSTS) للحافظة لإرساله لنفسك."
+      );
+      markExternalCopyDone();
+    });
+
+    el("input-import-costs-txt").addEventListener("change", (ev) => {
+      const file = ev.target.files && ev.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const parsed = Costs.parseHdCostsText(String(reader.result));
+          if (parsed.higherSchema) {
+            alert("هذا الملف كُتب بإصدار أحدث من التطبيق؛ لا يمكن الكتابة فوقه بهذا الإصدار.");
+            return;
+          }
+          const prev = Costs.previewImportLedger(parsed.ledger);
+          appState.pendingCostsImport = parsed.ledger;
+          const warnParts = [];
+          if (parsed.incompleteEnd) {
+            warnParts.push("تنبيه: سطر النهاية END مفقود أو غير مطابق؛ قد يكون الملف مقطوعاً.");
+          }
+          if (parsed.damagedCount > 0) {
+            warnParts.push(`تنبيه: تعذر قراءة ${parsed.damagedCount} سطر تالف (لن يدخل في المجموع).`);
+          }
+          el("costs-import-preview-text").textContent =
+            `يحتوي الملف على ${prev.activeCount} سجل نشط بإجمالي ${Costs.formatJod(prev.totalFils)} (من ${prev.firstDate} إلى ${prev.lastDate}). ` +
+            (warnParts.length ? warnParts.join(" ") : "الملف سليم ومكتمل.");
+          el("costs-import-preview-box").classList.remove("hidden");
+        } catch (err) {
+          alert("تعذرت قراءة ملف المصاريف: " + (err.message || err));
+        } finally {
+          ev.target.value = "";
+        }
+      };
+      reader.readAsText(file);
+    });
+
+    el("btn-confirm-costs-merge").addEventListener("click", () => {
+      if (!appState.pendingCostsImport) return;
+      const merged = Costs.mergeLedgers(appState.costsLedger, appState.pendingCostsImport);
+      appState.costsLedger = merged.ledger;
+      if (!saveCostsLedger()) {
+        alert("تعذر حفظ الدمج في ذاكرة المتصفح.");
+        return;
+      }
+      appState.pendingCostsImport = null;
+      el("costs-import-preview-box").classList.add("hidden");
+      el("costs-backup-toast").textContent = `تم الدمج بنجاح: أُضيف ${merged.added} سجل جديد، وحُدّث ${merged.updated} سجل.`;
+      renderCostsAll();
+    });
+
+    el("btn-cancel-costs-merge").addEventListener("click", () => {
+      appState.pendingCostsImport = null;
+      el("costs-import-preview-box").classList.add("hidden");
     });
   }
 
@@ -1400,10 +2521,12 @@
     ensureCarRecord(appState.activeCarKey);
     checkBrowserSupport();
     renderSensorsSkeleton();
+    restoreCostDraftOrReset();
     bindEvents();
     renderConnectionState();
     renderDriverFlags();
     renderPersistentWarningsAndHomeVerdict();
     renderSavedScansList();
+    renderCostsAll();
   });
 })();

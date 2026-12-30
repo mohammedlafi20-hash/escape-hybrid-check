@@ -855,3 +855,379 @@ body {
     padding: 0.85rem;
   }
 }
+
+/* ==================== إضافات الإصدار v0.4: سجل المصاريف والوقود وتذكير الزيت ==================== */
+
+.status-badge.info {
+  background-color: var(--info-bg);
+  border-color: var(--info-border);
+  color: var(--info-text);
+}
+
+.oil-info-banner {
+  background-color: var(--info-bg);
+  border: 1px solid var(--info-border);
+  color: var(--info-text);
+  border-radius: var(--radius-md);
+  padding: 0.7rem 0.9rem;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+
+.oil-card {
+  border-color: var(--info-border);
+  background-color: #f6f9fd;
+}
+
+.cost-subtab-btn {
+  appearance: none;
+  border: 1px solid var(--border-strong);
+  background-color: var(--bg-surface);
+  color: var(--text-secondary);
+  border-radius: var(--radius-sm);
+  padding: 0.45rem 0.85rem;
+  font-family: var(--font-arabic);
+  font-size: 0.86rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  min-height: 40px;
+}
+
+.cost-subtab-btn.active {
+  background-color: var(--brand-primary);
+  border-color: var(--brand-primary);
+  color: var(--brand-primary-fg);
+}
+
+.cost-inline-box {
+  background-color: var(--bg-page);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+  padding: 0.8rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.warn-inline-box {
+  background-color: #eef3f8;
+  border: 1px solid var(--info-border);
+  color: var(--text-primary);
+  border-radius: var(--radius-sm);
+  padding: 0.85rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.form-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 0.7rem;
+}
+
+.form-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+  gap: 0.65rem;
+}
+
+.field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.field-label {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.field-hint {
+  font-size: 0.78rem;
+  color: var(--info-text);
+  font-weight: 600;
+}
+
+.error-line {
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--danger-text);
+  min-height: 0.2rem;
+}
+
+.text-input,
+.select-input {
+  width: 100%;
+  min-height: 42px;
+  padding: 0.45rem 0.65rem;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+  font-family: var(--font-arabic);
+  font-size: 0.92rem;
+}
+
+.text-input:focus,
+.select-input:focus {
+  outline: 2px solid var(--brand-primary);
+  outline-offset: 1px;
+}
+
+.mono-input {
+  font-family: var(--font-mono);
+  direction: ltr;
+  text-align: right;
+}
+
+.inline-input-row {
+  display: flex;
+  gap: 0.45rem;
+  align-items: center;
+}
+
+.unit-select {
+  width: 92px;
+  flex-shrink: 0;
+}
+
+.inline-label-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.pill-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.pill-btn {
+  appearance: none;
+  border: 1px solid var(--border-strong);
+  background-color: var(--bg-page);
+  color: var(--text-primary);
+  border-radius: var(--radius-sm);
+  padding: 0.4rem 0.75rem;
+  font-family: var(--font-arabic);
+  font-size: 0.84rem;
+  font-weight: 600;
+  min-height: 38px;
+  cursor: pointer;
+}
+
+.pill-btn.active {
+  background-color: var(--brand-primary);
+  border-color: var(--brand-primary);
+  color: var(--brand-primary-fg);
+}
+
+.btn-choice {
+  background-color: var(--bg-surface);
+  border: 2px solid var(--border-strong);
+  color: var(--text-primary);
+}
+
+.btn-choice.selected {
+  background-color: var(--info-bg);
+  border-color: var(--info-text);
+  color: var(--info-text);
+  font-weight: 700;
+}
+
+.mini-switch {
+  display: inline-flex;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.mini-switch-btn {
+  appearance: none;
+  border: none;
+  background-color: var(--bg-surface);
+  color: var(--text-secondary);
+  font-family: var(--font-arabic);
+  font-size: 0.75rem;
+  font-weight: 600;
+  padding: 0.2rem 0.55rem;
+  cursor: pointer;
+}
+
+.mini-switch-btn.active {
+  background-color: var(--info-text);
+  color: #ffffff;
+}
+
+/* ألوان الفئات الأربع في الرسوم البيانية (بدون أخضر أو كهرماني أو أحمر المخصصة للأعطال) */
+.cost-grp-fuel {
+  background-color: #2b5c8f;
+}
+
+.cost-grp-service {
+  background-color: #2f7d87;
+}
+
+.cost-grp-repair {
+  background-color: #5b4b8a;
+}
+
+.cost-grp-other {
+  background-color: #7b7263;
+}
+
+.cost-split-bar {
+  height: 18px;
+  width: 100%;
+  background-color: var(--bg-subtle);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  display: flex;
+  border: 1px solid var(--border-light);
+}
+
+.cost-split-seg {
+  height: 100%;
+  transition: width 0.2s ease;
+}
+
+.cost-legend-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 0.5rem;
+}
+
+.cost-legend-item {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.82rem;
+  background-color: var(--bg-page);
+  padding: 0.4rem 0.55rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-light);
+}
+
+.cost-swatch {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+
+.cost-months-chart {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 0.3rem;
+  align-items: end;
+  min-height: 155px;
+  padding-top: 0.8rem;
+  border-bottom: 2px solid var(--border-strong);
+}
+
+.month-col-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 0.15rem 0.1rem 0.35rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.3rem;
+  cursor: pointer;
+  font-family: var(--font-arabic);
+}
+
+.month-col-btn:hover {
+  background-color: var(--bg-page);
+  border-radius: 4px;
+}
+
+.month-bar-track {
+  width: 100%;
+  max-width: 28px;
+  height: 110px;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  border-radius: 3px 3px 0 0;
+  overflow: hidden;
+  background-color: rgba(0, 0, 0, 0.03);
+}
+
+.month-bar-seg {
+  width: 100%;
+}
+
+.month-label {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  color: var(--text-secondary);
+  direction: ltr;
+  white-space: nowrap;
+}
+
+/* بطاقة السجل المفرد في التاريخ */
+.cost-entry-card {
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+  padding: 0.75rem 0.85rem;
+  background-color: var(--bg-page);
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.cost-entry-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.cost-entry-title {
+  font-weight: 700;
+  font-size: 0.93rem;
+  color: var(--text-primary);
+}
+
+.cost-entry-amount {
+  font-family: var(--font-mono);
+  font-size: 0.96rem;
+  font-weight: 700;
+  color: var(--brand-primary);
+  direction: ltr;
+}
+
+.cost-entry-meta {
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+.cost-entry-note {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--text-primary);
+  background-color: var(--bg-surface);
+  border-right: 3px solid var(--border-strong);
+  padding: 0.3rem 0.55rem;
+  border-radius: 3px;
+  direction: auto;
+  unicode-bidi: plaintext;
+}
+
