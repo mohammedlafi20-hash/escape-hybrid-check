@@ -21,7 +21,7 @@
   <div id="persistent-warning-bar" class="persistent-warning-bar" role="alert">
     <div class="persistent-warning-inner">
       <span id="persistent-warning-text">
-        تحذير سلامة: السيارة مسجّل عليها عطل هايبرد سابق (P0A1F / P0AA7). الفحص والسيارة واقفة في P فقط — وضع القراءة فقط.
+        تنبيه سلامة: التطبيق للقراءة فقط. للفحص أثناء القيادة ابدأ «تسجيل رحلة» قبل التحرك وضع الهاتف جانباً دون الانشغال بالشاشة.
       </span>
     </div>
   </div>
@@ -31,7 +31,7 @@
     <div class="topbar-inner">
       <div class="app-brand">
         <h1>كراجي — فورد إسكيب الهجينة</h1>
-        <span class="app-brand-sub">إصدار v0.4 (النسخة الكاملة — قراءة فقط — بدون إيموجي)</span>
+        <span class="app-brand-sub">إصدار v0.5 (تشخيص شامل + فحص وتسجيل أثناء السير — بدون إيموجي)</span>
       </div>
       <div class="topbar-actions">
         <span id="conn-badge" class="status-badge">غير متصل</span>
@@ -52,7 +52,7 @@
         <span id="verdict-tag" class="verdict-tag">لم تُفحص بعد</span>
         <h2 id="verdict-head" class="verdict-head">ما حالة السيارة الآن؟</h2>
         <p id="verdict-body" class="verdict-body">
-          والسيارة واقفة تماماً في وضع P مع رفع فرامل اليد، اتصل بقطعة KONNWEI ثم اضغط «افحص السيارة الآن» لقراءة الكمبيوترات الأربع وبطارية الهايبرد وإصدار الخلاصة.
+          اتصل بقطعة KONNWEI ثم اضغط «افحص السيارة الآن» أثناء الوقوف، أو افتح «تسجيل رحلة أثناء السير» لمراقبة البطارية والعزل وتصحيح الوقود تحت الحمل الحقيقي.
         </p>
       </article>
 
@@ -89,6 +89,9 @@
         <div id="scan-controls" class="button-stack hidden">
           <button id="btn-check-car" type="button" class="btn btn-primary">
             افحص السيارة الآن (شامل: أعطال + بطارية + خلاصة)
+          </button>
+          <button id="btn-home-start-trip" type="button" class="btn btn-secondary">
+            تسجيل رحلة وفحص أثناء السير (تحت الحمل)
           </button>
           <div class="button-row">
             <button id="btn-full-read" type="button" class="btn btn-secondary">
@@ -161,6 +164,7 @@
         <button type="button" class="subtab-btn active" data-subtab="wrong">ما العطل؟</button>
         <button type="button" class="subtab-btn" data-subtab="codes">الأعطال</button>
         <button type="button" class="subtab-btn" data-subtab="battery">البطارية والتبريد</button>
+        <button type="button" class="subtab-btn" data-subtab="trip">تسجيل رحلة (أثناء السير)</button>
         <button type="button" class="subtab-btn" data-subtab="selftest">الفحص الذاتي</button>
         <button type="button" class="subtab-btn" data-subtab="fullread">القراءة الكاملة</button>
       </nav>
@@ -222,6 +226,133 @@
           <ul id="battery-notes-list" class="note-list">
             <li class="muted-note">اقرأ بيانات السيارة أولاً لعرض التقييم الإرشادي.</li>
           </ul>
+        </section>
+      </div>
+
+      <!-- القسم الفرعي ج-2: تسجيل رحلة وفحص أثناء السير (تحت الحمل) -->
+      <div id="subtab-trip" class="tab-panel hidden">
+        <!-- إعداد وبدء التسجيل -->
+        <section id="trip-setup-card" class="card">
+          <div class="card-header">
+            <h2>تسجيل رحلة وفحص السيارة أثناء السير (تحت الحمل)</h2>
+            <span id="trip-status-badge" class="status-badge">جاهز للتسجيل</span>
+          </div>
+          <p class="muted-note">
+            يكشف التسجيل أثناء السير ما لا يظهر والسيارة واقفة: هل تتباعد جهود مجموعات البطارية تحت التسارع (22A911) أو يهبط حد تيار التفريغ (22A90F) أم أن الخلايا متوازنة والعطل محصور في دائرة حساس العزل (P0AA7)؟ وهل تسخن إلكترونيات الهايبرد MECS فوق 65°C؟ وهل يبقى المحرك بارداً بسبب الثيرموستات؟ وكيف يتغير تصحيح الوقود مع الحمل؟
+          </p>
+          <div class="warn-inline-box">
+            <p class="finding-line">
+              <strong>قاعدة السلامة أثناء القيادة:</strong> اضغط «بدء تسجيل الرحلة» قبل التحرك، وأبقِ متصفح Bluefy مفتوحاً على الشاشة وضع الآيفون في مكان ثابت دون النظر إليه أثناء القيادة. يراقب التطبيق الأكواد والقراءات تلقائياً، وعند التوقف اضغط «إيقاف التسجيل» لعرض التقرير التشخيصي المفصل.
+            </p>
+          </div>
+
+          <div class="form-grid-2">
+            <label class="field-group">
+              <span class="field-label">وضع الفحص المتصل</span>
+              <select id="select-trip-mode" class="select-input">
+                <option value="drive">تسجيل رحلة أثناء السير (يفحص الأكواد كل 60 ثانية)</option>
+                <option value="watch">مراقبة متصلة أثناء الوقوف (يفحص الأكواد كل 15 ثانية)</option>
+              </select>
+            </label>
+            <label class="field-group">
+              <span class="field-label">ملاحظة على الرحلة (اختياري)</span>
+              <input
+                type="text"
+                id="input-trip-note"
+                class="text-input"
+                placeholder="مثال: تجربة طلوع وتسارع لمعرفة سلوك البطارية والعزل"
+              />
+            </label>
+          </div>
+
+          <div class="button-row">
+            <button id="btn-trip-start" type="button" class="btn btn-primary">
+              بدء تسجيل الرحلة الآن
+            </button>
+          </div>
+        </section>
+
+        <!-- لوحة التسجيل النشط أثناء القيادة (أرقام واضحة وأزرار كبيرة بدون تشتيت) -->
+        <section id="trip-active-card" class="card trip-live-card hidden">
+          <div class="card-header">
+            <h2 id="trip-live-headline">جاري التسجيل الفعلي...</h2>
+            <span id="trip-live-meta" class="status-badge ok">0 عينة | 0 ث</span>
+          </div>
+
+          <div class="trip-big-grid">
+            <div class="trip-big-tile">
+              <span class="kv-label">السرعة والمسافة (بالميل)</span>
+              <span id="trip-live-speed" class="trip-big-val">0.0 mph</span>
+              <span id="trip-live-dist" class="muted-note">المسافة: 0.00 ميل (0.00 كم)</span>
+            </div>
+            <div class="trip-big-tile">
+              <span class="kv-label">فرق مجموعات البطارية (22A911)</span>
+              <span id="trip-live-delta" class="trip-big-val">— V</span>
+              <span id="trip-live-soc" class="muted-note">الشحن والجهد: —</span>
+            </div>
+            <div class="trip-big-tile">
+              <span class="kv-label">حد التفريغ / الشحن المسموح</span>
+              <span id="trip-live-limits" class="trip-big-val">— / — A</span>
+              <span id="trip-live-btemp" class="muted-note">حرارة البطارية: —</span>
+            </div>
+            <div class="trip-big-tile">
+              <span class="kv-label">تبريد إلكترونيات MECS</span>
+              <span id="trip-live-mect" class="trip-big-val">— °C</span>
+              <span class="muted-note">الحد الطبيعي لفورد: حتى 65°C</span>
+            </div>
+            <div class="trip-big-tile">
+              <span class="kv-label">حرارة ودوران المحرك</span>
+              <span id="trip-live-engine" class="trip-big-val">— °C | — rpm</span>
+              <span id="trip-live-aux" class="muted-note">شحن 12V: —</span>
+            </div>
+            <div class="trip-big-tile">
+              <span class="kv-label">مجموع تصحيح الوقود</span>
+              <span id="trip-live-trim" class="trip-big-val">— %</span>
+              <span id="trip-live-events-count" class="muted-note">العلامات والأحداث: 0</span>
+            </div>
+          </div>
+
+          <div class="button-stack">
+            <button id="btn-trip-marker" type="button" class="btn btn-secondary trip-giant-btn">
+              وضع علامة لحظية (عند تقطيع أو ظهور لمبة)
+            </button>
+            <button id="btn-trip-stop" type="button" class="btn btn-danger-solid trip-giant-btn">
+              إيقاف التسجيل وإصدار التقرير التشخيصي
+            </button>
+          </div>
+          <div id="trip-live-toast" class="toast-line" aria-live="polite"></div>
+        </section>
+
+        <!-- تقرير الرحلة التشخيصي بعد التوقف -->
+        <section id="trip-result-card" class="card hidden">
+          <div class="card-header">
+            <h2 id="trip-result-title">تقرير التشخيص الحركي للرحلة</h2>
+            <span id="trip-result-summary-badge" class="status-badge info"></span>
+          </div>
+
+          <div id="trip-findings-visual" class="button-stack"></div>
+
+          <div class="button-row">
+            <button id="btn-copy-trip-report" type="button" class="btn btn-primary btn-sm">
+              نسخ تقرير الرحلة
+            </button>
+            <button id="btn-share-trip" type="button" class="btn btn-secondary btn-sm">
+              مشاركة التقرير
+            </button>
+            <button id="btn-download-trip-csv" type="button" class="btn btn-secondary btn-sm">
+              تنزيل ملف القراءات (.csv)
+            </button>
+          </div>
+          <div id="trip-report-toast" class="toast-line" aria-live="polite"></div>
+          <pre id="trip-report-preview" class="report-box"></pre>
+        </section>
+
+        <!-- الرحلات المحفوظة سابقاً على الهاتف -->
+        <section class="card">
+          <h2>الرحلات المسجلة على الهاتف</h2>
+          <div id="saved-trips-list" class="button-stack">
+            <p class="muted-note">لا توجد رحلات مسجلة بعد.</p>
+          </div>
         </section>
       </div>
 
@@ -301,7 +432,7 @@
           <span id="sensors-live-badge" class="status-badge">متوقف</span>
         </div>
         <p class="muted-note">
-          تعرض هذه الشاشة القراءة بجانب النطاق المرجعي والشرط الذي يصح فيه دون أحكام «سليم/تالف». التحديث الحي متاح والسيارة واقفة فقط. اضغط على أي حساس لعرض وظيفته وما يُفحص إن خرج عن النطاق.
+          تعرض هذه الشاشة 37 حساساً وقياساً بجانب نطاقها المرجعي. إذا كنت تقود وحدك وتريد فحص السيارة أثناء السير، استخدم «تسجيل رحلة» ليحفظ كل القراءات ويحللها تحت الحمل دون الانشغال بالجدول.
         </p>
 
         <div id="sensors-engine-strip" class="sensor-state-strip">
@@ -309,12 +440,20 @@
           <span id="sensors-timing-text" class="muted-note"></span>
         </div>
 
+        <label class="check-row">
+          <input type="checkbox" id="chk-sensors-allow-moving" />
+          <span>وضع المرافق: استمرار قراءة جدول الحساسات أثناء تحرك السيارة (يُفعّل فقط إن كان شخص آخر غير السائق يقرأ الشاشة)</span>
+        </label>
+
         <div class="button-row">
           <button id="btn-sensors-once" type="button" class="btn btn-primary">
             قراءة الحساسات مرة واحدة
           </button>
           <button id="btn-sensors-live" type="button" class="btn btn-secondary">
-            تشغيل التحديث الحي (أثناء الوقوف)
+            تشغيل التحديث الحي
+          </button>
+          <button id="btn-sensors-goto-trip" type="button" class="btn btn-secondary btn-sm">
+            تسجيل رحلة أثناء السير
           </button>
           <button id="btn-sensors-copy" type="button" class="btn btn-secondary btn-sm">
             نسخ جدول الحساسات
@@ -454,10 +593,11 @@
 
           <!-- قسم فحص استهلاك الوقود (المضخة مقابل المحرك) -->
           <details class="mechanic-details">
-            <summary>فحص استهلاك الوقود (مقارنة المضخة بحساب المحرك)</summary>
+            <summary>فحص استهلاك الوقود (مقارنة المضخة بحساب المحرك من الرحلات المسجلة)</summary>
             <p class="muted-note">
-              يحسب كراجي استهلاك المضخة الفعلي بدقة بين كل تفليلتين كاملتين بعداد منسجم (ويجمع التعبئات الجزئية بينهما تلقائياً). أما مقارنة رقم المضخة باستهلاك المحرك المحسوب أثناء السير (من تدفق الهواء MAF وخليط الوقود) فتعمل فقط على الرحلات المسجلة أثناء القيادة، وتسجيل الرحلات موقوف حالياً التزاماً بقاعدة السلامة (وجود أعطال الهايبرد P0A1F / P0AA7 ومنع القيادة التجريبية قبل الإصلاح في كراج مختص).
+              يعرض كراجي رقم المضخة الفعلي (بين كل تفليلتين كاملتين بعداد منسجم) جنباً إلى جنب مع استهلاك المحرك المحسوب من حساسات الهواء والخليط (MAF + Lambda) في الرحلات المسجلة دون خلطهما أبداً.
             </p>
+            <div id="fuel-trips-summary" class="field-hint"></div>
             <div id="fuel-stretches-list" class="button-stack"></div>
           </details>
         </section>
@@ -765,14 +905,17 @@
       <section class="card">
         <h2>تجربة التطبيق بالمحاكي (بدون سيارة)</h2>
         <p class="muted-note">
-          اختبر جميع شاشات التشخيص والأعطال والحساسات الحية بردود فورد إسكيب 2007 المسجلة أو بسيارة سليمة:
+          اختبر جميع شاشات التشخيص والأعطال والحساسات وتسجيل الرحلة تحت الحمل بالمحاكي:
         </p>
         <div class="button-row">
           <button id="btn-sim-faulty" type="button" class="btn btn-primary">
-            محاكي حالة سيارتك المسجلة (P0A1F + P0AA7 + P0457)
+            محاكي حالة أعطال مسجلة (P0A1F + P0AA7 + P0457)
           </button>
           <button id="btn-sim-healthy" type="button" class="btn btn-secondary">
             محاكي سيارة إسكيب سليمة
+          </button>
+          <button id="btn-sim-drive-trip" type="button" class="btn btn-secondary">
+            تجربة تسجيل رحلة تحت الحمل بالمحاكي
           </button>
         </div>
       </section>
@@ -780,7 +923,7 @@
       <section class="card">
         <h2>وضع الميكانيكي (مسح الأعطال)</h2>
         <p class="muted-note">
-          مسح الأعطال معطّل برمجياً في هذه النسخة (حارس القراءة فقط مفعّل) التزاماً بقاعدة عدم مسح أي كود قبل إصلاح عطل الهايبرد في الكراج. سنضيف وضع الميكانيكي المقفل في المرحلة الأخيرة متى طلبته بعد الإصلاح.
+          مسح الأعطال معطّل برمجياً في هذه النسخة (حارس القراءة فقط مفعّل) التزاماً بقاعدة عدم مسح أي كود قبل تشخيص العطل الحقيقي وإصلاحه. سنضيف وضع الميكانيكي المقفل متى طلبته بعد الإصلاح.
         </p>
       </section>
 
@@ -804,6 +947,7 @@
   <script src="./src/dtc-db.js"></script>
   <script src="./src/diag-engine.js"></script>
   <script src="./src/sensors.js"></script>
+  <script src="./src/trip-recorder.js"></script>
   <script src="./src/costs.js"></script>
   <script src="./app.js"></script>
 </body>

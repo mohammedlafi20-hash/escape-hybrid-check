@@ -639,13 +639,15 @@
   }
 
   /**
-   * قراءة دورة واحدة كاملة لجميع الحساسات (مع فحص السرعة أولاً لضمان أن السيارة واقفة).
+   * قراءة دورة واحدة كاملة لجميع الحساسات.
+   * افتراضياً تتوقف عند السرعة > 2 كم/س حماية للسائق من الانشغال بالجدول، إلا إذا فُعّل وضع المرافق (allowMoving).
    */
-  async function readSensorsRound(elm) {
+  async function readSensorsRound(elm, opts = {}) {
+    const allowMoving = Boolean(opts && opts.allowMoving);
     const t0 = Date.now();
     const values = {};
 
-    // 1. فحص السرعة أولاً على 7E0: القراءة الحية مسموحة والسيارة واقفة فقط!
+    // 1. فحص السرعة أولاً على 7E0
     await elm.setEcu("7E0");
     let speedKmh = 0;
     const rSpd = extractTail(await elm.query("010D", 3000), [0x41, 0x0d]);
@@ -653,7 +655,7 @@
       speedKmh = rSpd[0];
     }
     values.speed_kmh = speedKmh;
-    if (speedKmh > 2) {
+    if (speedKmh > 2 && !allowMoving) {
       return {
         movingStopped: true,
         speedKmh,

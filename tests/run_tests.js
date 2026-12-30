@@ -7,6 +7,7 @@ const path = require("path");
 const DtcDb = require("../src/dtc-db.js");
 const Engine = require("../src/diag-engine.js");
 const Sensors = require("../src/sensors.js");
+const Trips = require("../src/trip-recorder.js");
 const Costs = require("../src/costs.js");
 
 function assertThrows(fn, msg) {
@@ -268,7 +269,118 @@ async function main() {
   const afterMergeBad = mergedRes.ledger.entries.find((x) => x.id === eBadOdo.id);
   ok(afterMergeBad.deleted > 0, "دمج نسخة قديمة لا يعيد إحياء سجل حذفه المالك");
 
-  // 8. فحص خلو جميع ملفات المشروع من الرموز التعبيرية (الإيموجي) ومن رقم الشاصي الخاص
+  // 8. اختبارات تسجيل الرحلة أثناء السير والتشخيص الحركي تحت الحمل (v0.5)
+  // أ. اختبار خيار المرافق (allowMoving: true) في شاشة الحساسات أثناء الحركة
+  faultyLink.delayMs = 0;
+  faultyLink.speedKmh = 64; // ~40 mph
+  const roundPassenger = await Sensors.readSensorsRound(elmFaulty, { allowMoving: true });
+  ok(roundPassenger.movingStopped === false && roundPassenger.speedKmh === 64, "وضع المرافق يسمح بقراءة الحساسات أثناء الحركة");
+  faultyLink.speedKmh = 0;
+
+  // ب. رحلة قيادة تحت الحمل تكشف تباعد مجموعات البطارية (1.95V) وهبوط حد التفريغ (4A) وسخونة MECS (70C) وبقاء المحرك بارداً (<70C بعد 9 دقائق) وظهور كود جديد مؤكد مرتين
+  const tripLink = new Engine.SimEscape2007Link("faulty_escape2007");
+  tripLink.delayMs = 0;
+  await tripLink.connect();
+  const elmTrip = new Engine.Elm327Session(tripLink);
+  await elmTrip.init("0");
+
+  let fakeNowMs = 1700000000000;
+  tripLink.speedKmh = 72; // ~44.7 mph
+  tripLink.simOverrides = {
+    rpm: 2100,
+    loadPct: 62,
+    mafGs: 18.5,
+    ectC: 62, // يبقى بارداً تحت 70C رغم الدوران 9 دقائق -> كشف الثيرموستات!
+    modDeltaV: 0.25,
+    disLimA: 52,
+    mectC: 44,
+    modTempsHex: "62491146422B44" // 30 / 28 / 26 C (دافئة > 25C حتى لا يُعد خفض التيار بسبب البرودة)
+  };
+
+  const tripSess = new Trips.TripSession(elmTrip, {
+    note: "اختبار طلوع تحت الحمل",
+    codeEverySec: 120,
+    samplePauseMs: 0,
+    maxSamples: 22,
+    nowFn: () => fakeNowMs,
+    onUpdate: (upd) => {
+      // كل عينة تقدم الزمن 25 ثانية (22 عينة = 525 ثانية > 8 دقائق دوران محرك)
+      fakeNowMs += 25 * 1000;
+      if (upd.samplesCount === 4) {
+        tripSess.addMarker("شعرت بضعف عزم في الطلوع");
+        // قفزة تباعد مجموعات البطارية إلى 1.95V وهبوط التفريغ إلى 4A وسخونة MECS إلى 70C وظهور كود جديد على 7E1 (P0A7E)
+        tripLink.simOverrides.modDeltaV = 1.95;
+        tripLink.simOverrides.disLimA = 4.0;
+        tripLink.simOverrides.mectC = 70;
+        tripLink.simOverrides.extra7E1OwnHex = "58010A7E60";
+      }
+    }
+  });
+
+  const completedTrip = await tripSess.run();
+  ok(completedTrip.samplesCount === 22, "اكتمال تسجيل 22 عينة أثناء السير");
+  ok(completedTrip.distanceMi > 5 && completedTrip.engineKmPerL > 8, "حساب المسافة بالميل واستهلاك المحرك للوقود MPG/كم-لتر");
+  ok(completedTrip.markersCount === 1, "تسجيل علامة السائق اللحظية أثناء الرحلة");
+  ok(
+    completedTrip.loadWarnings.some((w) => w.includes("1.95")),
+    "كشف تباعد مجموعات البطارية تحت الحمل (1.95 فولت)"
+  );
+  ok(
+    completedTrip.loadWarnings.some((w) => w.includes("4.0 أمبير")),
+    "كشف خفض كمبيوتر البطارية لحد تيار التفريغ تحت الحمل"
+  );
+  ok(
+    completedTrip.urgentFindings.some((u) => u.includes("MECS") && u.includes("70")),
+    "كشف تجاوز حرارة تبريد إلكترونيات الهايبرد MECS لحد 65°C"
+  );
+  ok(
+    completedTrip.persistentHeatWarnings.some((h) => h.code === "TRIP_MECS_65C"),
+    "حفظ تحذير سخونة MECS ضمن التحذيرات الدائمة للهاتف"
+  );
+  ok(
+    completedTrip.loadWarnings.some((w) => w.includes("الثيرموستات")),
+    "كشف بقاء المحرك بارداً تحت 70°C بعد أكثر من 8 دقائق دوران (إصلاح Karaji #3)"
+  );
+  ok(
+    completedTrip.events.some((ev) => ev.type === "code_new" && ev.detail.includes("P0A7E")),
+    "اكتشاف الكود الجديد الظاهر أثناء السير بعد التأكيد المزدوج"
+  );
+  ok(completedTrip.dataCsv.includes("Vehicle speed (mph)"), "تضمين السرعة بالميل في ملف CSV المصدّر");
+
+  // ج. اختبار رحلة لبطارية متوازنة تحت الحمل (< 0.30V) لتمييز عطل دائرة العزل عن ضعف الخلايا + اختبار الضغطة الثانية للإيقاف الفوري
+  const balancedLink = new Engine.SimEscape2007Link("faulty_escape2007");
+  balancedLink.delayMs = 0;
+  balancedLink.speedKmh = 60;
+  balancedLink.simOverrides = { modDeltaV: 0.15, disLimA: 56, mectC: 36, ectC: 84 };
+  await balancedLink.connect();
+  const elmBal = new Engine.Elm327Session(balancedLink);
+  await elmBal.init("0");
+
+  let tBal = 1700001000000;
+  const balSess = new Trips.TripSession(elmBal, {
+    samplePauseMs: 0,
+    maxSamples: 5,
+    nowFn: () => tBal,
+    onUpdate: (upd) => {
+      tBal += 15000;
+      if (upd.samplesCount === 5) {
+        // محاكاة ضغط المستخدم مرتين للإيقاف الفوري (إصلاح Karaji #6)
+        balSess.requestStop();
+        balSess.requestStop();
+      }
+    }
+  });
+  const balTrip = await balSess.run();
+  ok(
+    balTrip.plainFacts.some((f) => f.includes("متقاربة الجهد") && f.includes("0.15")),
+    "تمييز تماسك مجموعات البطارية تحت الحمل وترجيح حصر العطل في دائرة العزل"
+  );
+  ok(
+    balTrip.endCodesNote.includes("إيقاف فوري"),
+    "تدوين سبب عدم قراءة أكواد النهاية عند الإيقاف الفوري المزدوج (إصلاح Karaji #6)"
+  );
+
+  // 9. فحص خلو جميع ملفات المشروع من الرموز التعبيرية (الإيموجي) ومن رقم الشاصي الخاص
   const rootDir = path.resolve(__dirname, "..");
   const filesToCheck = [
     "index.html",
@@ -279,6 +391,7 @@ async function main() {
     "src/dtc-db.js",
     "src/diag-engine.js",
     "src/sensors.js",
+    "src/trip-recorder.js",
     "src/costs.js",
     "tests/run_tests.js"
   ];

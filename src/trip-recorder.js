@@ -1,0 +1,1171 @@
+"use strict";
+
+/**
+ * محرك تسجيل الرحلات والتشخيص الحركي أثناء السير — كراجي فورد إسكيب الهجينة (2005-2008) — الإصدار v0.5.0
+ *
+ * يطابق منطق TripLog.java + Report.java من Ford Tool 1.3 مع إصلاحات Ford Tool_Karaji 0.4:
+ * 1. تسجيل مستمر بدون لمس الهاتف أثناء القيادة (Hands-Free): يقرأ بيانات المحرك القياسية (7E0)
+ *    وبطارية الهايبرد تحت الحمل (745) والقير والعواكس ومضخة التبريد MECS (7E1).
+ * 2. قراءة الأكواد في بداية الرحلة، وفحص دوري للأكواد أثناء السير مع تأكيد مزدوج (Double-Read Confirmation)
+ *    لمنع الإنذارات الكاذبة من أي رد بلوتوث مقطوع، والتقاط اللقطة المجمدة (Freeze Frame) فور ظهور كود جديد.
+ * 3. إيقاف على مرحلتين (إصلاح Karaji #6): الضغطة الأولى تنهي العينة الحالية وتقرأ أكواد نهاية الرحلة؛
+ *    والضغطة الثانية (إيقاف فوري) تُنهي فوراً وتدوّن السبب بوضوح بدلاً من إهمال أكواد النهاية بصمت.
+ * 4. تحليل حركي مخصص لكشف الأعطال التي لا تظهر أثناء الوقوف:
+ *    - تباعد جهد مجموعات البطارية تحت التسارع والكبح (22A911) لتمييز ضعف الخلايا عن عطل دائرة حساس العزل (P0AA7).
+ *    - هبوط حدود تيار الشحن والتفريغ (22A912 / 22A90F < 30A) في غير حالتي البرودة أو الامتلاء.
+ *    - مقارنة تصحيح الوقود (STFT + LTFT) عند التوقف مقابل الحمل العالي لتمييز تهريب الهواء عن ضعف التغذية/MAF.
+ *    - كشف بقاء المحرك بارداً (< 70°C بعد 8 دقائق دوران فعلي — إصلاح Karaji #3 للثيرموستات).
+ *    - مراقبة حرارة إلكترونيات الهايبرد MECS (> 65°C — استدعاء 14S19) وحرارة البطارية (50°C / 60°C) وشحن 12V.
+ *    - حساب المسافة بالميل والكيلومتر، وحساب استهلاك المحرك للوقود من MAF وخليط الوقود (Fuel Check).
+ */
+
+(function (root) {
+  const Engine =
+    root.FordDiagEngine ||
+    (typeof require === "function" ? require("./diag-engine.js") : null);
+  const DtcDb =
+    root.FordDtcDb ||
+    (typeof require === "function" ? require("./dtc-db.js") : null);
+
+  const KM_PER_MILE = 1.609344;
+
+  // الحدود المرجعية الموثقة من EscHybrid.java و Report.java و Karaji 0.3
+  const LIMITS = {
+    MECT_HOT: 65, // اختبار فورد 2009: لا تتجاوز 65°C في السير المعتاد
+    BATT_HOT: 50,
+    BATT_VERY_HOT: 60,
+    TEMP_SPREAD: 10,
+    LIMIT_LOW: 30, // حد التيار المنخفض (الأصل ~56-69A في البطارية الدافئة المعتدلة)
+    SOC_VERY_LOW: 25,
+    SOC_VERY_HIGH: 85,
+    MOD_DELTA_WARN: 0.5, // تباعد متوسط تحت الحمل يستحق الملاحظة (المعتاد عند الملاك < 0.30V)
+    MOD_DELTA_HIGH: 1.0, // تباعد كبير تحت الحمل يشير لعدم توازن المجموعات (كما في رحلة 1: 1.95V)
+    ECT_HOT: 105,
+    ECT_WARM_MIN: 70, // إصلاح Karaji #3: يجب بلوغ 70°C على الأقل بعد 8 دقائق دوران محرك
+    WARMUP_CHECK_SEC: 480,
+    AUX_MIN_WARN: 11.8,
+    AUX_RUN_AVG_MIN: 13.0
+  };
+
+  // الأعمدة القياسية المسجلة في كل عينة أثناء الرحلة
+  const TRIP_COLUMNS = [
+    { key: "speed_kmh", label: "السرعة (كم/س)", csv: "Vehicle speed (km/h)", digits: 0 },
+    { key: "speed_mph", label: "السرعة (ميل/س)", csv: "Vehicle speed (mph)", digits: 1 },
+    { key: "rpm", label: "دوران المحرك (RPM)", csv: "Engine RPM", digits: 0 },
+    { key: "load", label: "حمل المحرك (%)", csv: "Engine load (%)", digits: 1 },
+    { key: "ect", label: "حرارة المحرك (°C)", csv: "Coolant temp (C)", digits: 0 },
+    { key: "stft", label: "تصحيح الوقود القصير (%)", csv: "Short fuel trim B1 (%)", digits: 1 },
+    { key: "ltft", label: "تصحيح الوقود الطويل (%)", csv: "Long fuel trim B1 (%)", digits: 1 },
+    { key: "total_trim", label: "مجموع تصحيح الوقود (%)", csv: "Total fuel trim (%)", digits: 1 },
+    { key: "maf", label: "تدفق الهواء MAF (غ/ث)", csv: "MAF (g/s)", digits: 2 },
+    { key: "lambda", label: "نسبة الخليط (Lambda)", csv: "A/F sensor lambda", digits: 3 },
+    { key: "throttle", label: "فتحة الدعسة (%)", csv: "Throttle (%)", digits: 1 },
+    { key: "aux_v", label: "فولتية 12V (V)", csv: "12V battery voltage (V)", digits: 2 },
+    { key: "mil_km", label: "مسافة لمبة المحرك (كم)", csv: "Distance with MIL on (km)", digits: 0 },
+    { key: "soc", label: "شحن بطارية الهايبرد (%)", csv: "Battery charge (state of charge) (%)", digits: 1 },
+    { key: "pack_v", label: "فولتية بطارية الهايبرد (V)", csv: "Hybrid battery voltage (V)", digits: 1 },
+    { key: "mod_delta", label: "فرق جهد مجموعات البطارية (V)", csv: "Battery module voltage difference (V)", digits: 2 },
+    { key: "mod_tmax", label: "أعلى حرارة خلايا البطارية (°C)", csv: "Battery module temp, highest (C)", digits: 0 },
+    { key: "mod_tavg", label: "متوسط حرارة خلايا البطارية (°C)", csv: "Battery module temp, average (C)", digits: 0 },
+    { key: "mod_tmin", label: "أدنى حرارة خلايا البطارية (°C)", csv: "Battery module temp, lowest (C)", digits: 0 },
+    { key: "chg_lim", label: "حد تيار الشحن المسموح (A)", csv: "Charge current limit (A)", digits: 1 },
+    { key: "dis_lim", label: "حد تيار التفريغ المسموح (A)", csv: "Discharge current limit (A)", digits: 1 },
+    { key: "mect", label: "حرارة تبريد إلكترونيات الهايبرد MECS (°C)", csv: "Motor electronics coolant temp (C)", digits: 0 },
+    { key: "mot_t", label: "حرارة ملفات المحرك الكهربائي (°C)", csv: "Drive motor coil temp (C)", digits: 0 },
+    { key: "gen_t", label: "حرارة ملفات المولد الكهربائي (°C)", csv: "Generator coil temp (C)", digits: 0 },
+    { key: "tft", label: "حرارة زيت القير الهجين eCVT (°C)", csv: "Transaxle fluid temp (C)", digits: 1 }
+  ];
+
+  const TRIP_PIDS_7E0 = [
+    0x0d, // Speed
+    0x0c, // RPM
+    0x04, // Load
+    0x05, // ECT
+    0x06, // STFT
+    0x07, // LTFT
+    0x10, // MAF
+    0x24, // Lambda
+    0x11, // Throttle
+    0x42, // 12V
+    0x21  // MIL distance
+  ];
+
+  function u16(d, i = 0) {
+    return ((d[i] & 0xff) << 8) | (d[i + 1] & 0xff);
+  }
+
+  function s16(d, i = 0) {
+    const v = u16(d, i);
+    return v >= 0x8000 ? v - 0x10000 : v;
+  }
+
+  function findHeader(bytes, header) {
+    if (!bytes || bytes.length < header.length) return -1;
+    outer: for (let i = 0; i <= bytes.length - header.length; i++) {
+      for (let j = 0; j < header.length; j++) {
+        if ((bytes[i + j] & 0xff) !== (header[j] & 0xff)) continue outer;
+      }
+      return i;
+    }
+    return -1;
+  }
+
+  function extractTail(bytes, header) {
+    const idx = findHeader(bytes, header);
+    if (idx < 0) return null;
+    const tail = bytes.slice(idx + header.length);
+    if (tail.length === 0) return null;
+    if (tail.length > 1 && (tail.every((b) => b === 0x00) || tail.every((b) => b === 0xff))) {
+      return null;
+    }
+    return tail;
+  }
+
+  function csvCell(val) {
+    if (val === null || val === undefined) return "";
+    const s = String(val);
+    if (/[",\r\n]/.test(s)) {
+      return `"${s.replace(/"/g, '""')}"`;
+    }
+    return s;
+  }
+
+  function clockStr(dateObj = new Date()) {
+    return dateObj.toTimeString().slice(0, 8);
+  }
+
+  async function querySupported01(elm) {
+    await elm.setEcu("7E0");
+    const out = new Set();
+    for (let base = 0; base <= 0x40; base += 0x20) {
+      const cmd = "01" + base.toString(16).toUpperCase().padStart(2, "0");
+      const r = await elm.query(cmd, 3500);
+      const tail = extractTail(r, [0x41, base]);
+      if (!tail || tail.length < 4) break;
+      const mask =
+        (((tail[0] & 0xff) << 24) |
+          ((tail[1] & 0xff) << 16) |
+          ((tail[2] & 0xff) << 8) |
+          (tail[3] & 0xff)) >>>
+        0;
+      for (let n = 0; n < 32; n++) {
+        const pid = base + n + 1;
+        if (((mask >>> (31 - n)) & 1) !== 0 && pid % 0x20 !== 0) {
+          out.add(pid);
+        }
+      }
+      if ((mask & 1) === 0) break;
+    }
+    return out;
+  }
+
+  function decode7E0Pid(pid, t) {
+    if (!t || t.length === 0) return null;
+    switch (pid) {
+      case 0x0d:
+        return t[0];
+      case 0x0c:
+        return t.length >= 2 ? u16(t, 0) / 4.0 : null;
+      case 0x04:
+        return (t[0] * 100.0) / 255.0;
+      case 0x05:
+        return t[0] - 40;
+      case 0x06:
+      case 0x07:
+        return (t[0] * 100.0) / 128.0 - 100.0;
+      case 0x10:
+        return t.length >= 2 ? u16(t, 0) / 100.0 : null;
+      case 0x24:
+        return t.length >= 2 ? (u16(t, 0) * 2.0) / 65536.0 : null;
+      case 0x11:
+        return (t[0] * 100.0) / 255.0;
+      case 0x42:
+        return t.length >= 2 ? u16(t, 0) / 1000.0 : null;
+      case 0x21:
+        return t.length >= 2 ? u16(t, 0) : null;
+      default:
+        return null;
+    }
+  }
+
+  async function readOneTripSample(elm, supportedSet, elapsedSec, sampleNum) {
+    const v = {};
+    for (const col of TRIP_COLUMNS) v[col.key] = null;
+
+    await elm.setEcu("7E0");
+    for (const pid of TRIP_PIDS_7E0) {
+      if (supportedSet && supportedSet.size > 0 && !supportedSet.has(pid)) continue;
+      const hex = pid.toString(16).toUpperCase().padStart(2, "0");
+      const tail = extractTail(await elm.query("01" + hex, 2800), [0x41, pid]);
+      const val = decode7E0Pid(pid, tail);
+      if (val === null || !Number.isFinite(val)) continue;
+
+      if (pid === 0x0d) {
+        v.speed_kmh = val;
+        v.speed_mph = val / KM_PER_MILE;
+      } else if (pid === 0x0c) v.rpm = val;
+      else if (pid === 0x04) v.load = val;
+      else if (pid === 0x05) v.ect = val;
+      else if (pid === 0x06) v.stft = val;
+      else if (pid === 0x07) v.ltft = val;
+      else if (pid === 0x10) v.maf = val;
+      else if (pid === 0x24 && val > 0.2 && val < 5.0) v.lambda = val;
+      else if (pid === 0x11) v.throttle = val;
+      else if (pid === 0x42 && val >= 6 && val <= 17.5) v.aux_v = val;
+      else if (pid === 0x21) v.mil_km = val;
+    }
+
+    if (typeof v.stft === "number" && typeof v.ltft === "number") {
+      v.total_trim = v.stft + v.ltft;
+    }
+
+    if (elm.can11) {
+      // 745: كمبيوتر بطارية الهايبرد تحت الحمل
+      await elm.setEcu("745");
+      let t = extractTail(await elm.query("224923", 3000), [0x62, 0x49, 0x23]);
+      if (t && t.length >= 2) {
+        const soc = (u16(t, 0) * 100.0) / 65536.0;
+        if (soc >= 0 && soc <= 100) v.soc = soc;
+      }
+
+      t = extractTail(await elm.query("22490B", 3000), [0x62, 0x49, 0x0b]);
+      if (t && t.length >= 2) {
+        const pv = Engine.packVolts(u16(t, 0), true);
+        if (pv >= 150 && pv <= 450) v.pack_v = pv;
+      }
+
+      t = extractTail(await elm.query("22A911", 3000), [0x62, 0xa9, 0x11]);
+      if (t && t.length >= 1) {
+        const md = t[0] * 0.05;
+        if (md >= 0 && md <= 12.75) v.mod_delta = md;
+      }
+
+      // ملاحظة: 22A914 مسقط تلقائياً بعد رفضين كما في Karaji 0.4 لتسريع العينة
+      if (elm.refused22A914Count < 2) {
+        const rBt = await elm.query("22A914", 2500);
+        if (rBt && rBt.length >= 2 && rBt[0] === 0x7f && rBt[1] === 0x22) {
+          elm.refused22A914Count += 1;
+        }
+      }
+
+      t = extractTail(await elm.query("224911", 3000), [0x62, 0x49, 0x11]);
+      if (t && t.length >= 2) {
+        const mt = Engine.decodeModuleTemps(t);
+        if (mt.max > -40 && mt.max <= 100) v.mod_tmax = mt.max;
+        if (mt.avg > -40 && mt.avg <= 100) v.mod_tavg = mt.avg;
+        if (mt.min > -40 && mt.min <= 100) v.mod_tmin = mt.min;
+      }
+
+      t = extractTail(await elm.query("22A912", 3000), [0x62, 0xa9, 0x12]);
+      if (t && t.length >= 1 && t[0] * 0.5 <= 127.5) v.chg_lim = t[0] * 0.5;
+
+      t = extractTail(await elm.query("22A90F", 3000), [0x62, 0xa9, 0x0f]);
+      if (t && t.length >= 1 && t[0] * 0.5 <= 127.5) v.dis_lim = t[0] * 0.5;
+
+      // 7E1: القير الهجين وحرارة تبريد الإلكترونيات MECS
+      await elm.setEcu("7E1");
+      if (v.pack_v === null) {
+        t = extractTail(await elm.query("22490B", 3000), [0x62, 0x49, 0x0b]);
+        if (t && t.length >= 2) {
+          const pv2 = Engine.packVolts(u16(t, 0), false);
+          if (pv2 >= 150 && pv2 <= 450) v.pack_v = pv2;
+        }
+      }
+
+      t = extractTail(await elm.query("224983", 3000), [0x62, 0x49, 0x83]);
+      if (t && t.length >= 1) {
+        const mect = t[0] - 40;
+        if (mect > -40 && mect <= 150) v.mect = mect;
+      }
+
+      t = extractTail(await elm.query("224970", 3000), [0x62, 0x49, 0x70]);
+      if (t && t.length >= 2) {
+        const mtc = s16(t, 0);
+        if (mtc >= -40 && mtc <= 250) v.mot_t = mtc;
+      }
+
+      t = extractTail(await elm.query("224972", 3000), [0x62, 0x49, 0x72]);
+      if (t && t.length >= 2) {
+        const gtc = s16(t, 0);
+        if (gtc >= -40 && gtc <= 250) v.gen_t = gtc;
+      }
+
+      t = extractTail(await elm.query("221674", 3000), [0x62, 0x16, 0x74]);
+      if (t && t.length >= 2) {
+        const tft = (s16(t, 0) / 8.0 - 32.0) / 1.8;
+        if (tft >= -40 && tft <= 250) v.tft = tft;
+      }
+    }
+
+    return {
+      n: sampleNum,
+      t: Number(elapsedSec.toFixed(2)),
+      clock: clockStr(),
+      values: v
+    };
+  }
+
+  function isSampleEmpty(sample) {
+    for (const col of TRIP_COLUMNS) {
+      if (sample.values[col.key] !== null && sample.values[col.key] !== undefined) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function buildCodesSignatureMap(codesResult) {
+    // key: "7E0 P0A1F" -> entry
+    const map = new Map();
+    const answeredUnits = new Set();
+    for (const u of codesResult.units || []) {
+      if (u.answeredAny) answeredUnits.add(u.addr);
+    }
+    for (const e of codesResult.entries || []) {
+      map.set(`${e.addr || e.ecu} ${e.code}`, e);
+    }
+    return { map, answeredUnits, unread: codesResult.unread || [] };
+  }
+
+  async function readFreezeFrameQuick(elm, ecuAddr) {
+    try {
+      await elm.setEcu(ecuAddr);
+      const rDtc = extractTail(await elm.query("020200", 3000), [0x42, 0x02, 0x00]);
+      if (!rDtc || rDtc.length < 2 || (rDtc[0] === 0 && rDtc[1] === 0)) return null;
+      const dtc = Engine.decodeDtcWord(rDtc[0], rDtc[1]);
+      const rEct = extractTail(await elm.query("020500", 2500), [0x42, 0x05, 0x00]);
+      const rRpm = extractTail(await elm.query("020C00", 2500), [0x42, 0x0c, 0x00]);
+      const rSpd = extractTail(await elm.query("020D00", 2500), [0x42, 0x0d, 0x00]);
+      const parts = [`الكود ${dtc}`];
+      if (rSpd && rSpd.length >= 1) {
+        parts.push(`السرعة ${(rSpd[0] / KM_PER_MILE).toFixed(0)} ميل/س (${rSpd[0]} كم/س)`);
+      }
+      if (rRpm && rRpm.length >= 2) {
+        parts.push(`RPM ${Math.round(u16(rRpm, 0) / 4)}`);
+      }
+      if (rEct && rEct.length >= 1) {
+        parts.push(`حرارة المحرك ${rEct[0] - 40}°C`);
+      }
+      return `${ecuAddr}: ${parts.join(" | ")}`;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function summarizeNearestSample(sample) {
+    if (!sample || !sample.values) return "";
+    const v = sample.values;
+    const parts = [];
+    if (v.speed_mph !== null) parts.push(`السرعة ${v.speed_mph.toFixed(0)} ميل/س (${Math.round(v.speed_kmh)} كم/س)`);
+    if (v.rpm !== null) parts.push(`RPM ${Math.round(v.rpm)}`);
+    if (v.soc !== null) parts.push(`شحن البطارية ${v.soc.toFixed(1)}%`);
+    if (v.pack_v !== null) parts.push(`جهد البطارية ${v.pack_v.toFixed(1)}V`);
+    if (v.mod_delta !== null) parts.push(`فرق المجموعات ${v.mod_delta.toFixed(2)}V`);
+    if (v.dis_lim !== null) parts.push(`حد التفريغ ${v.dis_lim.toFixed(0)}A`);
+    if (v.mect !== null) parts.push(`حرارة MECS ${Math.round(v.mect)}°C`);
+    if (v.ect !== null) parts.push(`حرارة المحرك ${Math.round(v.ect)}°C`);
+    return parts.join("، ");
+  }
+
+  /**
+   * جلسة تسجيل رحلة نشطة (أثناء السير أو مراقبة أثناء الوقوف).
+   */
+  class TripSession {
+    constructor(elm, opts = {}) {
+      this.elm = elm;
+      this.note = String(opts.note || "")
+        .replace(/\s*[\r\n]+\s*/g, " / ")
+        .trim();
+      this.watchParked = Boolean(opts.watchParked);
+      this.codeEverySec =
+        typeof opts.codeEverySec === "number"
+          ? opts.codeEverySec
+          : this.watchParked
+            ? 15
+            : 60;
+      this.samplePauseMs =
+        typeof opts.samplePauseMs === "number"
+          ? opts.samplePauseMs
+          : this.watchParked
+            ? 1200
+            : 150;
+      this.maxSamples = opts.maxSamples || 0; // للاختبارات الآلية إن حُدّد
+      this.onUpdate = opts.onUpdate || (() => {});
+      this.onEvent = opts.onEvent || (() => {});
+      this.nowFn = opts.nowFn || (() => Date.now());
+
+      this.stopRequestedCount = 0; // الضغطة 1: إنهاء نظيف مع قراءة أكواد النهاية؛ الضغطة 2: إيقاف فوري
+      this.running = false;
+      this.t0Ms = 0;
+      this.samples = [];
+      this.events = [];
+      this.markersCount = 0;
+      this.pendingMarkers = [];
+
+      this.knownCodesMap = new Map();
+      this.knownAnsweredUnits = new Set();
+      this.startCodesResult = null;
+      this.endCodesResult = null;
+      this.endCodesNote = "";
+      this.lostConnection = false;
+
+      // مجاميع المسافة والوقود اللحظية أثناء الرحلة
+      this.distanceKm = 0;
+      this.engineFuelLitres = 0;
+      this.usedIdealLambda = false;
+      this.engineRunSeconds = 0;
+    }
+
+    elapsedSec() {
+      if (!this.t0Ms) return 0;
+      return Math.max(0, (this.nowFn() - this.t0Ms) / 1000.0);
+    }
+
+    addMarker(customLabel = "") {
+      if (!this.running) return;
+      this.pendingMarkers.push({
+        t: Number(this.elapsedSec().toFixed(1)),
+        clock: clockStr(),
+        label: customLabel
+      });
+    }
+
+    /**
+     * إيقاف التسجيل (إصلاح Karaji #6):
+     * الضغطة الأولى تطلب إنهاء الحلقة وقراءة أكواد نهاية الرحلة.
+     * الضغطة الثانية تلغي انتظار قراءة أكواد النهاية وتنهي فوراً مع تدوين السبب.
+     */
+    requestStop() {
+      this.stopRequestedCount += 1;
+      return this.stopRequestedCount;
+    }
+
+    _pushEvent(t, type, detail, sampleRef = null) {
+      const ev = {
+        t: Number(t.toFixed(1)),
+        clock: clockStr(),
+        type,
+        detail,
+        nearValues: sampleRef ? summarizeNearestSample(sampleRef) : ""
+      };
+      this.events.push(ev);
+      this.onEvent(ev);
+    }
+
+    _flushMarkers(latestSample) {
+      while (this.pendingMarkers.length > 0) {
+        const m = this.pendingMarkers.shift();
+        this.markersCount += 1;
+        const lbl = m.label ? `علامة ${this.markersCount}: ${m.label}` : `علامة السائق رقم ${this.markersCount}`;
+        this._pushEvent(m.t, "marker", lbl, latestSample);
+      }
+    }
+
+    async _compareCodesWithDoubleCheck(currentCodesRes, whenSuffix, latestSample) {
+      const snap = buildCodesSignatureMap(currentCodesRes);
+      const candidateNewByUnit = new Map();
+      const candidateGoneByUnit = new Map();
+
+      for (const u of currentCodesRes.units || []) {
+        if (!u.answeredAny) continue;
+        const addr = u.addr;
+        if (!this.knownAnsweredUnits.has(addr)) {
+          // أول استجابة من هذه الوحدة خلال الرحلة: تسجّل خط أساس دون إنذار كاذب
+          this.knownAnsweredUnits.add(addr);
+          for (const e of u.entries) {
+            const key = `${addr} ${e.code}`;
+            this.knownCodesMap.set(key, e);
+            this._pushEvent(
+              this.elapsedSec(),
+              "code_first_read",
+              `أول قراءة من ${addr}: ${e.code} (${e.info.text})${whenSuffix}`,
+              latestSample
+            );
+          }
+          continue;
+        }
+
+        const currentKeysForUnit = new Set(u.entries.map((e) => `${addr} ${e.code}`));
+        for (const e of u.entries) {
+          const key = `${addr} ${e.code}`;
+          if (!this.knownCodesMap.has(key)) {
+            if (!candidateNewByUnit.has(addr)) candidateNewByUnit.set(addr, []);
+            candidateNewByUnit.get(addr).push(e);
+          }
+        }
+        for (const [k, oldEntry] of this.knownCodesMap.entries()) {
+          if (k.startsWith(addr + " ") && !currentKeysForUnit.has(k)) {
+            if (!candidateGoneByUnit.has(addr)) candidateGoneByUnit.set(addr, []);
+            candidateGoneByUnit.get(addr).push(oldEntry);
+          }
+        }
+      }
+
+      // تأكيد مزدوج للوحدات التي تغيرت أكوادها (يمنع إنذاراً كاذباً بسبب ضياع رزمة بلوتوث)
+      const unitsToConfirm = new Set([
+        ...candidateNewByUnit.keys(),
+        ...candidateGoneByUnit.keys()
+      ]);
+      if (unitsToConfirm.size === 0) return;
+
+      if (this.stopRequestedCount >= 2) return;
+      const confirmRes = await Engine.readAllFaultCodes(this.elm);
+      const confirmSnap = buildCodesSignatureMap(confirmRes);
+
+      for (const addr of unitsToConfirm) {
+        if (!confirmSnap.answeredUnits.has(addr)) continue;
+
+        for (const e of candidateNewByUnit.get(addr) || []) {
+          const key = `${addr} ${e.code}`;
+          if (confirmSnap.map.has(key) && !this.knownCodesMap.has(key)) {
+            this.knownCodesMap.set(key, e);
+            this._pushEvent(
+              this.elapsedSec(),
+              "code_new",
+              `ظهر كود جديد أثناء الرحلة على ${addr}: ${e.code} — ${e.info.text}${whenSuffix}`,
+              latestSample
+            );
+            if (addr === "7E0" || addr === "7E1") {
+              const ff = await readFreezeFrameQuick(this.elm, addr);
+              if (ff) {
+                this._pushEvent(this.elapsedSec(), "freeze_frame", `لقطة مجمدة: ${ff}`);
+              }
+            }
+          }
+        }
+
+        for (const oldEntry of candidateGoneByUnit.get(addr) || []) {
+          const key = `${addr} ${oldEntry.code}`;
+          if (!confirmSnap.map.has(key) && this.knownCodesMap.has(key)) {
+            this.knownCodesMap.delete(key);
+            this._pushEvent(
+              this.elapsedSec(),
+              "code_gone",
+              `اختفى الكود ${oldEntry.code} من ${addr}${whenSuffix}`,
+              latestSample
+            );
+          }
+        }
+      }
+    }
+
+    async run() {
+      this.running = true;
+      this.t0Ms = this.nowFn();
+      const startedIso = new Date(this.t0Ms).toISOString();
+
+      if (this.note) {
+        this._pushEvent(0, "note", `ملاحظة السائق: ${this.note}`);
+      }
+
+      let carIdentity = {
+        summary: "فورد إسكيب هجينة 2007",
+        maskedVin: "غير مقروء",
+        carKey: "car_default"
+      };
+      const rawLog = [];
+      this.elm.rawRecorder = (ecu, cmd, hex) => {
+        const safeHex = cmd === "0902" ? "[VIN_REDACTED_FOR_PRIVACY]" : hex;
+        rawLog.push(`${ecu},${cmd},${safeHex}`);
+      };
+
+      try {
+        carIdentity = await Engine.readCarIdentity(this.elm);
+        const supportedSet = await querySupported01(this.elm);
+
+        // 1. قراءة الأكواد في بداية الرحلة قبل التحرك
+        this.startCodesResult = await Engine.readAllFaultCodes(this.elm);
+        const startSnap = buildCodesSignatureMap(this.startCodesResult);
+        this.knownCodesMap = startSnap.map;
+        this.knownAnsweredUnits = startSnap.answeredUnits;
+
+        const urgentAtStart = [];
+        for (const e of this.startCodesResult.entries) {
+          if (e.code === "P1000") continue;
+          if (e.info.level === DtcDb.LEVEL.URGENT && !urgentAtStart.includes(e.code)) {
+            urgentAtStart.push(e.code);
+          }
+        }
+        if (urgentAtStart.length > 0) {
+          this._pushEvent(
+            this.elapsedSec(),
+            "urgent_at_start",
+            `أكواد مهمة موجودة منذ بداية الرحلة: ${urgentAtStart.join("، ")}`
+          );
+        }
+
+        let nextCodeCheckSec = this.codeEverySec > 0 ? this.elapsedSec() + this.codeEverySec : Infinity;
+        let sampleNum = 0;
+        let prevSampleTimeSec = null;
+        let consecutiveEmpty = 0;
+
+        // 2. حلقة التسجيل المستمر أثناء السير
+        while (this.stopRequestedCount === 0) {
+          const tSample = this.elapsedSec();
+          const sample = await readOneTripSample(this.elm, supportedSet, tSample, sampleNum + 1);
+
+          if (isSampleEmpty(sample)) {
+            consecutiveEmpty += 1;
+            if (consecutiveEmpty >= 12) {
+              this._pushEvent(
+                this.elapsedSec(),
+                "car_silent",
+                "توقفت السيارة عن الرد لمدة طويلة (ربما أُطفئ السويتش)؛ تم إنهاء التسجيل وحفظ ما سُجّل."
+              );
+              break;
+            }
+          } else {
+            consecutiveEmpty = 0;
+            sampleNum += 1;
+            sample.n = sampleNum;
+
+            // تكامل المسافة واستهلاك الوقود وزمن دوران المحرك بين العينات المتتالية
+            if (prevSampleTimeSec !== null) {
+              const dt = Math.max(0, Math.min(30, sample.t - prevSampleTimeSec));
+              const spdKmh = sample.values.speed_kmh;
+              if (typeof spdKmh === "number" && spdKmh > 0) {
+                this.distanceKm += (spdKmh * dt) / 3600.0;
+              }
+              const rpm = sample.values.rpm;
+              if (typeof rpm === "number" && rpm > 0) {
+                this.engineRunSeconds += dt;
+                const maf = sample.values.maf;
+                if (typeof maf === "number" && maf > 0) {
+                  const lam =
+                    typeof sample.values.lambda === "number" && sample.values.lambda > 0.5
+                      ? sample.values.lambda
+                      : 1.0;
+                  if (sample.values.lambda === null) this.usedIdealLambda = true;
+                  // معادلة fuel_check_plan.md: litres = maf * dt / (14.7 * lambda) / 745
+                  this.engineFuelLitres += (maf * dt) / (14.7 * lam * 745.0);
+                }
+              }
+            }
+            prevSampleTimeSec = sample.t;
+
+            this.samples.push(sample);
+            this._flushMarkers(sample);
+            this.onUpdate({
+              sample,
+              samplesCount: this.samples.length,
+              elapsedSec: sample.t,
+              distanceKm: this.distanceKm,
+              distanceMi: this.distanceKm / KM_PER_MILE,
+              engineFuelLitres: this.engineFuelLitres,
+              markersCount: this.markersCount
+            });
+          }
+
+          if (this.maxSamples > 0 && this.samples.length >= this.maxSamples) {
+            break;
+          }
+
+          if (this.stopRequestedCount > 0) break;
+
+          // الفحص الدوري للأكواد أثناء الرحلة (يكتشف أي عطل يظهر لحظياً تحت الحمل)
+          if (this.codeEverySec > 0 && consecutiveEmpty === 0 && this.elapsedSec() >= nextCodeCheckSec) {
+            const midCodes = await Engine.readAllFaultCodes(this.elm);
+            await this._compareCodesWithDoubleCheck(
+              midCodes,
+              "",
+              this.samples[this.samples.length - 1] || null
+            );
+            nextCodeCheckSec = this.elapsedSec() + this.codeEverySec;
+          }
+
+          if (this.stopRequestedCount > 0) break;
+
+          if (this.samplePauseMs > 0) {
+            await new Promise((r) => setTimeout(r, this.samplePauseMs));
+          }
+        }
+      } catch (err) {
+        this.lostConnection = true;
+        this._pushEvent(
+          this.elapsedSec(),
+          "error",
+          `انقطع الاتصال بالقطعة أثناء الرحلة: ${err.message || err} (تم حفظ جميع العينات المسجلة حتى هذه اللحظة)`
+        );
+      }
+
+      // 3. قراءة أكواد نهاية الرحلة (مع إصلاح Karaji #6: الضغطة الثانية لا تضيع السبب بصمت)
+      if (this.lostConnection) {
+        this.endCodesNote = "تعذرت قراءة أكواد نهاية الرحلة بسبب انقطاع اتصال البلوتوث.";
+      } else if (this.stopRequestedCount >= 2) {
+        this.endCodesNote = "لم تُقرأ أكواد نهاية الرحلة لأن المستخدم ضغط «إيقاف فوري» مرتين.";
+      } else {
+        try {
+          this.endCodesResult = await Engine.readAllFaultCodes(this.elm);
+          if (this.stopRequestedCount < 2) {
+            await this._compareCodesWithDoubleCheck(
+              this.endCodesResult,
+              " (في نهاية الرحلة)",
+              this.samples[this.samples.length - 1] || null
+            );
+          }
+        } catch (err) {
+          this.endCodesNote = `تعذرت قراءة أكواد نهاية الرحلة: ${err.message || err}`;
+        }
+      }
+
+      this.elm.rawRecorder = null;
+      this.running = false;
+
+      const endedIso = new Date(this.nowFn()).toISOString();
+      return buildCompletedTripRecord({
+        startedIso,
+        endedIso,
+        durationSec: this.elapsedSec(),
+        car: carIdentity,
+        note: this.note,
+        watchParked: this.watchParked,
+        samples: this.samples,
+        events: this.events,
+        markersCount: this.markersCount,
+        distanceKm: this.distanceKm,
+        engineFuelLitres: this.engineFuelLitres,
+        usedIdealLambda: this.usedIdealLambda,
+        engineRunSeconds: this.engineRunSeconds,
+        startCodesResult: this.startCodesResult,
+        endCodesResult: this.endCodesResult,
+        endCodesNote: this.endCodesNote,
+        rawCsv: "ecu,request,reply_hex\n" + rawLog.join("\n")
+      });
+    }
+  }
+
+  // ---- بناء التقرير التشخيصي الحركي الكامل وملف CSV للرحلة ----
+
+  function buildCompletedTripRecord(data) {
+    const {
+      startedIso,
+      endedIso,
+      durationSec,
+      car,
+      note,
+      watchParked,
+      samples,
+      events,
+      markersCount,
+      distanceKm,
+      engineFuelLitres,
+      usedIdealLambda,
+      engineRunSeconds,
+      startCodesResult,
+      endCodesResult,
+      endCodesNote,
+      rawCsv
+    } = data;
+
+    const distanceMi = distanceKm / KM_PER_MILE;
+
+    // 1. حساب الأدنى والمتوسط والأعلى لكل عمود (مع حساب تصحيح الوقود أثناء دوران المحرك فقط!)
+    const colStats = {};
+    for (const col of TRIP_COLUMNS) {
+      let min = Infinity;
+      let max = -Infinity;
+      let sum = 0;
+      let comp = 0; // Neumaier compensated sum كما في Report.java
+      let count = 0;
+
+      for (const s of samples) {
+        const val = s.values[col.key];
+        if (val === null || val === undefined || !Number.isFinite(val)) continue;
+        // تصحيح الوقود يُحسب فقط عندما يكون المحرك دائراً (RPM > 0) حتى لا تخففه فترات التوقف الكهربائي
+        if (
+          (col.key === "stft" || col.key === "ltft" || col.key === "total_trim") &&
+          !(typeof s.values.rpm === "number" && s.values.rpm > 0)
+        ) {
+          continue;
+        }
+        if (val < min) min = val;
+        if (val > max) max = val;
+        const t = sum + val;
+        if (Math.abs(sum) >= Math.abs(val)) comp += sum - t + val;
+        else comp += val - t + sum;
+        sum = t;
+        count += 1;
+      }
+
+      if (count > 0) {
+        colStats[col.key] = {
+          label: col.label,
+          digits: col.digits,
+          min,
+          avg: (sum + comp) / count,
+          max,
+          count
+        };
+      }
+    }
+
+    // 2. استخراج اللحظات الحرجة تحت الحمل (أكبر فرق جهد مجموعات، أدنى حد تيار، تصحيح الوقود بالحمل مقابل التوقف)
+    let peakDeltaSample = null;
+    let lowestDisLimSample = null;
+    let engineSamples = 0;
+    let movingAuxSum = 0;
+    let movingAuxCount = 0;
+    let trimIdleSum = 0;
+    let trimIdleCount = 0;
+    let trimLoadSum = 0;
+    let trimLoadCount = 0;
+
+    for (const s of samples) {
+      const v = s.values;
+      if (typeof v.rpm === "number" && v.rpm > 0) {
+        engineSamples += 1;
+        if (typeof v.total_trim === "number") {
+          if ((v.speed_kmh || 0) < 5 && (v.load || 0) < 35) {
+            trimIdleSum += v.total_trim;
+            trimIdleCount += 1;
+          } else if ((v.speed_kmh || 0) >= 25 || (v.load || 0) >= 45) {
+            trimLoadSum += v.total_trim;
+            trimLoadCount += 1;
+          }
+        }
+      }
+      if ((typeof v.rpm === "number" && v.rpm > 0) || (typeof v.speed_kmh === "number" && v.speed_kmh > 0)) {
+        if (typeof v.aux_v === "number") {
+          movingAuxSum += v.aux_v;
+          movingAuxCount += 1;
+        }
+      }
+      if (typeof v.mod_delta === "number") {
+        if (!peakDeltaSample || v.mod_delta > peakDeltaSample.values.mod_delta) {
+          peakDeltaSample = s;
+        }
+      }
+      if (typeof v.dis_lim === "number") {
+        if (!lowestDisLimSample || v.dis_lim < lowestDisLimSample.values.dis_lim) {
+          lowestDisLimSample = s;
+        }
+      }
+    }
+
+    // 3. جمع كل الأكواد المرصودة (بداية + أثناء السير + نهاية) باستثناء P1000
+    const allCodesMap = new Map();
+    const collectFrom = (res) => {
+      if (!res || !res.entries) return;
+      for (const e of res.entries) {
+        if (e.code === "P1000") continue;
+        allCodesMap.set(e.code, e);
+      }
+    };
+    collectFrom(startCodesResult);
+    collectFrom(endCodesResult);
+
+    const newCodesDuringTrip = events.filter((ev) => ev.type === "code_new");
+
+    // 4. بناء الملاحظات التشخيصية الحركية (عاجلة / تنبيهات تحت الحمل / حقائق مسجلة)
+    const urgentFindings = [];
+    const loadWarnings = [];
+    const plainFacts = [];
+    const persistentHeatWarnings = []; // تُحفظ في الهاتف إن تجاوزت MECS 65°C أو البطارية 60°C
+
+    if (newCodesDuringTrip.length > 0) {
+      for (const ev of newCodesDuringTrip) {
+        urgentFindings.push(`${ev.detail} (عند الثانية ${ev.t} — ${ev.nearValues || "انظر سجل الأحداث"})`);
+      }
+    }
+
+    for (const [code, entry] of allCodesMap.entries()) {
+      const ex = entry.info.explain;
+      if (entry.info.level === DtcDb.LEVEL.URGENT) {
+        urgentFindings.push(
+          `كود مسجّل (${code} على ${entry.addr || entry.ecu}): ${ex ? ex.title : entry.info.text}.`
+        );
+      }
+    }
+
+    // تحليل سلوك بطارية الهايبرد تحت الحمل مقابل كود العزل P0AA7 / P0A1F
+    const mdStat = colStats.mod_delta;
+    const disStat = colStats.dis_lim;
+    const chgStat = colStats.chg_lim;
+    const btMax = colStats.mod_tmax ? colStats.mod_tmax.max : null;
+    const btMin = colStats.mod_tmin ? colStats.mod_tmin.min : null;
+    const socStat = colStats.soc;
+
+    if (!socStat && !mdStat && !btMax) {
+      loadWarnings.push(
+        "لم تُسجّل قراءات من كمبيوتر بطارية الهايبرد (745) في هذه الرحلة؛ لا يمكن الحكم على توازن خلايا البطارية تحت الحمل."
+      );
+    } else {
+      if (mdStat && mdStat.max >= LIMITS.MOD_DELTA_HIGH) {
+        const atWhen = peakDeltaSample
+          ? `عند الثانية ${peakDeltaSample.t} (${summarizeNearestSample(peakDeltaSample)})`
+          : "";
+        loadWarnings.push(
+          `تباعد جهد مجموعات البطارية قفز تحت الحمل إلى ${mdStat.max.toFixed(2)} فولت ${atWhen} (المعتاد في البطاريات المتوازنة تحت 0.30 فولت تقريباً). هذا دليل حركي على ضعف أو عدم توازن في خلايا البطارية نفسها وليس مجرد قراءة عزل ثابتة.`
+        );
+      } else if (mdStat && mdStat.max >= LIMITS.MOD_DELTA_WARN) {
+        loadWarnings.push(
+          `وصل فرق جهد مجموعات البطارية تحت الحمل إلى ${mdStat.max.toFixed(2)} فولت (متوسط الرحلة ${mdStat.avg.toFixed(2)} فولت): تباعد متوسط يستحق المتابعة مع فني الهايبرد.`
+        );
+      } else if (mdStat && samples.length >= 5) {
+        plainFacts.push(
+          `بقيت مجموعات البطارية متقاربة الجهد طوال الرحلة: أقصى فرق تحت الحمل ${mdStat.max.toFixed(2)} فولت (المتوسط ${mdStat.avg.toFixed(2)} فولت). تماسك الفرق تحت الحمل يرجّح أن الخلايا متوازنة كهربائياً وأن العطل المسجل محصور في دائرة/حساس العزل أو وحدة المراقبة.`
+        );
+      }
+
+      const minLim = Math.min(
+        disStat ? disStat.min : Infinity,
+        chgStat ? chgStat.min : Infinity
+      );
+      if (Number.isFinite(minLim) && minLim < LIMITS.LIMIT_LOW) {
+        const coldOrFull =
+          (btMin !== null && btMin < 25) || (socStat && socStat.max >= 65);
+        if (coldOrFull) {
+          plainFacts.push(
+            `انخفض حد تيار البطارية المسموح إلى ${minLim.toFixed(1)} أمبير: سلوك طبيعي لأن البطارية كانت باردة (< 25°C) أو مرتفعة الشحن (>= 65%).`
+          );
+        } else {
+          const atLim = lowestDisLimSample
+            ? ` (أدنى حد تفريغ عند الثانية ${lowestDisLimSample.t}: ${summarizeNearestSample(lowestDisLimSample)})`
+            : "";
+          loadWarnings.push(
+            `خفّض كمبيوتر البطارية حد التيار المسموح إلى ${minLim.toFixed(1)} أمبير أثناء السير رغم اعتدال الحرارة والشحن${atLim}: السيارة كانت تحمي البطارية وتحدّ من عزم الهايبرد.`
+          );
+        }
+      }
+
+      if (socStat && (socStat.min < LIMITS.SOC_VERY_LOW || socStat.max > LIMITS.SOC_VERY_HIGH)) {
+        loadWarnings.push(
+          `تأرجحت نسبة شحن البطارية بين ${socStat.min.toFixed(1)}% و ${socStat.max.toFixed(1)}% (الطبيعي حول 40%–65% قرب 53%).`
+        );
+      }
+    }
+
+    // حرارة البطارية وتبريد إلكترونيات الهايبرد MECS تحت الحمل
+    if (btMax !== null) {
+      if (btMax >= LIMITS.BATT_VERY_HOT) {
+        const msg = `ارتفعت حرارة بطارية الهايبرد إلى ${Math.round(btMax)}°C أثناء الرحلة (خطر فصل البطارية وتوقف السيارة قرب 60°C): افحص مروحتي البطارية الخلفيتين والفلتر والتكييف فوراً.`;
+        urgentFindings.push(msg);
+        persistentHeatWarnings.push({
+          code: "TRIP_BATT_60C",
+          level: 3,
+          title: `سخونة بطارية الهايبرد في رحلة مسجلة (${Math.round(btMax)}°C)`,
+          drive: "اتركها تبرد في الظل وتوجّه لكراج هايبرد لفحص مروحتي التبريد وفلتر الهواء الخلفي.",
+          action: "افحص مروحتي تبريد البطارية الخلفيتين ومجرى الهواء."
+        });
+      } else if (btMax >= LIMITS.BATT_HOT) {
+        loadWarnings.push(
+          `وصلت حرارة بطارية الهايبرد إلى ${Math.round(btMax)}°C: افحص مروحتي تبريد البطارية وفلتر الهواء الخلفي.`
+        );
+      }
+      if (colStats.mod_tmin && btMax - colStats.mod_tmin.min >= LIMITS.TEMP_SPREAD) {
+        loadWarnings.push(
+          `فرق الحرارة بين أسخن وأبرد جزء في البطارية بلغ ${Math.round(btMax - colStats.mod_tmin.min)}°C: يشير لضعف إحدى المروحتين أو انسداد مجرى الهواء.`
+        );
+      }
+    }
+
+    const mectStat = colStats.mect;
+    if (mectStat) {
+      if (mectStat.max > LIMITS.MECT_HOT) {
+        const msg = `ارتفعت حرارة تبريد إلكترونيات الهايبرد (MECS) أثناء السير إلى ${Math.round(mectStat.max)}°C (حد فورد الأقصى 65°C): يُشتبه بشدة بضعف أو توقف مضخة تبريد العواكس الكهربائية (استدعاء فورد 14S19).`;
+        urgentFindings.push(msg);
+        persistentHeatWarnings.push({
+          code: "TRIP_MECS_65C",
+          level: 3,
+          title: `سخونة تبريد إلكترونيات الهايبرد MECS (${Math.round(mectStat.max)}°C)`,
+          drive: "لا تواصل القيادة لمسافات طويلة قبل فحص مضخة تبريد الإلكترونيات الأمامية ومستوى السائل.",
+          action: "افحص مضخة تبريد الإلكترونيات (MECS Pump — استدعاء 14S19)."
+        });
+      } else {
+        plainFacts.push(
+          `أعلى حرارة لتبريد إلكترونيات الهايبرد (MECS) خلال الرحلة: ${Math.round(mectStat.max)}°C (ضمن النطاق الطبيعي <= 65°C؛ المضخة تعمل خلال هذه الرحلة).`
+        );
+      }
+    }
+
+    // حرارة المحرك وفحص الثيرموستات أثناء السير (إصلاح Karaji #3)
+    const ectStat = colStats.ect;
+    if (ectStat) {
+      if (ectStat.max > LIMITS.ECT_HOT) {
+        urgentFindings.push(
+          `ارتفعت حرارة المحرك إلى ${Math.round(ectStat.max)}°C (فوق 105°C): افحص مستوى سائل التبريد والمضخة والمراوح.`
+        );
+      } else if (engineRunSeconds >= LIMITS.WARMUP_CHECK_SEC && ectStat.max < LIMITS.ECT_WARM_MIN) {
+        loadWarnings.push(
+          `دار محرك البنزين لمدة ${Math.round(engineRunSeconds / 60)} دقائق خلال الرحلة ولم تتجاوز حرارته ${Math.round(ectStat.max)}°C (أقل من 70°C): يُشتبه ببقاء بلف الحرارة (الثيرموستات) مفتوحاً، وهو يرفع استهلاك البنزين ويمنع اكتمال بعض فحوص الجاهزية.`
+        );
+      }
+    }
+
+    // تصحيح الوقود أثناء السير ومقارنة التوقف بالحمل
+    const ltftStat = colStats.ltft;
+    const totTrimStat = colStats.total_trim;
+    if (totTrimStat && Math.abs(totTrimStat.avg) >= 12) {
+      const dir = totTrimStat.avg > 0 ? "فقير Lean (نقص وقود أو هواء زائد)" : "غني Rich";
+      let loadCompare = "";
+      if (trimIdleCount >= 2 && trimLoadCount >= 2) {
+        const idleAvg = trimIdleSum / trimIdleCount;
+        const loadAvg = trimLoadSum / trimLoadCount;
+        if (idleAvg > 12 && loadAvg < idleAvg - 5) {
+          loadCompare = ` لوحظ أن التصحيح يرتفع عند التوقف (${idleAvg.toFixed(1)}%) وينخفض تحت الحمل (${loadAvg.toFixed(1)}%)، مما يرجّح تهريب هواء (Vacuum Leak) بعد حساس MAF.`;
+        } else if (Math.abs(loadAvg) >= Math.abs(idleAvg)) {
+          loadCompare = ` بقي التصحيح مرتفعاً حتى تحت الحمل (${loadAvg.toFixed(1)}%)، مما يرجّح اتساخ حساس الهواء MAF أو ضعف ضغط الوقود.`;
+        }
+      }
+      loadWarnings.push(
+        `متوسط مجموع تصحيح الوقود أثناء دوران المحرك بلغ ${totTrimStat.avg > 0 ? "+" : ""}${totTrimStat.avg.toFixed(1)}% (${dir}).${loadCompare}`
+      );
+    } else if (ltftStat && Math.abs(ltftStat.avg) > 10) {
+      loadWarnings.push(
+        `متوسط تصحيح الوقود الطويل (LTFT) أثناء دوران المحرك بلغ ${ltftStat.avg > 0 ? "+" : ""}${ltftStat.avg.toFixed(1)}%: تحقق من خراطيم الهواء وحساس MAF.`
+      );
+    }
+
+    // شحن بطارية 12V أثناء السير (محول DC/DC)
+    const auxStat = colStats.aux_v;
+    if (auxStat && auxStat.min < LIMITS.AUX_MIN_WARN) {
+      loadWarnings.push(
+        `هبطت فولتية 12V إلى ${auxStat.min.toFixed(2)} فولت أثناء الرحلة: افحص بطارية 12V الصغيرة ومحول الشحن DC/DC.`
+      );
+    } else if (movingAuxCount >= 5 && engineSamples > 0 && movingAuxSum / movingAuxCount < LIMITS.AUX_RUN_AVG_MIN) {
+      loadWarnings.push(
+        `متوسط فولتية 12V أثناء السير بلغ ${(movingAuxSum / movingAuxCount).toFixed(2)} فولت (المفترض 13.5–14.5 فولت): شحن محول DC/DC ضعيف.`
+      );
+    }
+
+    if (samples.length > 0) {
+      plainFacts.push(
+        `دار محرك البنزين في ${engineSamples} من أصل ${samples.length} عينة (${Math.round(
+          (engineSamples / samples.length) * 100
+        )}% من العينات؛ الباقي وضع كهربائي/توقف هايبرد).`
+      );
+    }
+
+    // استهلاك الوقود المحسوب من المحرك لهذه الرحلة
+    let engineKmPerL = null;
+    let engineMpg = null;
+    if (distanceKm >= 0.5 && engineFuelLitres > 0.01) {
+      engineKmPerL = distanceKm / engineFuelLitres;
+      // 1 km/L = 2.3521458 US MPG
+      engineMpg = engineKmPerL * 2.3521458;
+      plainFacts.push(
+        `استهلاك الوقود التقديري من حساسات المحرك خلال الرحلة: نحو ${engineKmPerL.toFixed(1)} كم/لتر (${engineMpg.toFixed(1)} ميل/غالون MPG — الوقود المحسوب ${engineFuelLitres.toFixed(2)} لتر${
+          usedIdealLambda ? " بافتراض خليط مثالي 14.7" : ""
+        }).`
+      );
+    }
+
+    // 5. بناء ملف CSV للعينات (_data.csv)
+    const csvHeader = ["time_s", "clock", ...TRIP_COLUMNS.map((c) => csvCell(c.csv))].join(",");
+    const csvRows = [csvHeader];
+    for (const s of samples) {
+      const cells = [s.t.toFixed(2), csvCell(s.clock)];
+      for (const col of TRIP_COLUMNS) {
+        const val = s.values[col.key];
+        cells.push(val === null || val === undefined ? "" : Number(val.toFixed(3)));
+      }
+      csvRows.push(cells.join(","));
+    }
+    const dataCsv = csvRows.join("\n");
+
+    // 6. بناء التقرير النصي الكامل للمالك والميكانيكي
+    const reportLines = [];
+    reportLines.push("=== تقرير فحص وتسجيل رحلة — كراجي فورد إسكيب الهجينة ===");
+    reportLines.push(`بداية الرحلة: ${startedIso} | نهاية الرحلة: ${endedIso}`);
+    reportLines.push(`السيارة: ${car.summary} (${car.maskedVin})`);
+    reportLines.push(
+      `الوضع: ${watchParked ? "مراقبة متصلة أثناء الوقوف" : "تسجيل رحلة أثناء السير"} | المدة: ${Math.round(durationSec)} ثانية | العينات: ${samples.length} | العلامات: ${markersCount}`
+    );
+    reportLines.push(
+      `المسافة المقطوعة: ${distanceMi.toFixed(2)} ميل (${distanceKm.toFixed(2)} كم)` +
+        (engineKmPerL ? ` | استهلاك المحرك التقديري: نحو ${engineKmPerL.toFixed(1)} كم/لتر (${engineMpg.toFixed(1)} MPG)` : "")
+    );
+    if (note) reportLines.push(`ملاحظة السائق: ${note}`);
+
+    reportLines.push("");
+    reportLines.push("--- 1. الخلاصة التشخيصية الحركية (تحت الحمل) ---");
+    for (const u of urgentFindings) reportLines.push(`  [هام جداً] ${u}`);
+    for (const w of loadWarnings) reportLines.push(`  [تنبيه حركي] ${w}`);
+    if (urgentFindings.length === 0 && loadWarnings.length === 0) {
+      reportLines.push("  لم تُرصد قيم خارجة عن النطاق في القراءات الحية المسجلة خلال هذه الرحلة.");
+    }
+    for (const f of plainFacts) reportLines.push(`  - ${f}`);
+
+    reportLines.push("");
+    reportLines.push("--- 2. أكواد الأعطال في البداية والنهاية ---");
+    const fmtCodes = (res, fallbackNote) => {
+      if (!res) return `  ${fallbackNote || "غير مقروء"}`;
+      if (res.entries.length === 0) {
+        return res.unread.length > 0
+          ? `  لا أكواد في الوحدات المستجيبة (غير مقروء: ${res.unread.join("، ")})`
+          : "  لا توجد أكواد مسجلة";
+      }
+      return res.entries
+        .map((e) => `  ${e.addr || e.ecu} ${e.code} [${(e.labels || e.lists || []).join("+")}]: ${e.info.text}`)
+        .join("\n");
+    };
+    reportLines.push("أكواد بداية الرحلة:");
+    reportLines.push(fmtCodes(startCodesResult, "لم تُقرأ"));
+    reportLines.push("أكواد نهاية الرحلة:");
+    reportLines.push(fmtCodes(endCodesResult, endCodesNote));
+
+    if (events.length > 0) {
+      reportLines.push("");
+      reportLines.push("--- 3. الأحداث والعلامات وتغيرات الأكواد أثناء الرحلة ---");
+      for (const ev of events) {
+        reportLines.push(`  [${ev.t.toFixed(1)} ث | ${ev.clock}] (${ev.type}) ${ev.detail}`);
+        if (ev.nearValues) {
+          reportLines.push(`      القراءات لحظتها: ${ev.nearValues}`);
+        }
+      }
+    }
+
+    reportLines.push("");
+    reportLines.push("--- 4. ملخص القراءات المسجلة (الأدنى / المتوسط / الأعلى) ---");
+    for (const col of TRIP_COLUMNS) {
+      const st = colStats[col.key];
+      if (!st) continue;
+      reportLines.push(
+        `  ${st.label}: أدنى ${st.min.toFixed(st.digits)} | متوسط ${st.avg.toFixed(st.digits)} | أعلى ${st.max.toFixed(st.digits)}`
+      );
+    }
+
+    return {
+      id: `trip_${Date.now()}`,
+      startedIso,
+      endedIso,
+      durationSec: Math.round(durationSec),
+      samplesCount: samples.length,
+      markersCount,
+      watchParked,
+      note,
+      carSummary: car.summary,
+      maskedVin: car.maskedVin,
+      distanceKm: Number(distanceKm.toFixed(3)),
+      distanceMi: Number(distanceMi.toFixed(3)),
+      engineFuelLitres: Number(engineFuelLitres.toFixed(4)),
+      engineKmPerL: engineKmPerL ? Number(engineKmPerL.toFixed(2)) : null,
+      engineMpg: engineMpg ? Number(engineMpg.toFixed(2)) : null,
+      usedIdealLambda,
+      urgentFindings,
+      loadWarnings,
+      plainFacts,
+      persistentHeatWarnings,
+      colStats,
+      events,
+      endCodesNote,
+      reportText: reportLines.join("\n"),
+      dataCsv,
+      rawCsv
+    };
+  }
+
+  const api = {
+    KM_PER_MILE,
+    LIMITS,
+    TRIP_COLUMNS,
+    TripSession,
+    readOneTripSample,
+    buildCompletedTripRecord
+  };
+
+  root.FordTripRecorder = api;
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = api;
+  }
+})(typeof window !== "undefined" ? window : globalThis);

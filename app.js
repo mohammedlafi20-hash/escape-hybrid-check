@@ -1,18 +1,20 @@
 "use strict";
 
 /**
- * واجهة تطبيق كراجي — فورد إسكيب الهجينة (2005-2008) — الإصدار v0.4.0
- * تدير الاتصال المستمر بقطعة KONNWEI KW906، الفحص الشامل، الحساسات الحية أثناء الوقوف،
- * سجل المصاريف والوقود وتذكير الزيت بالدينار الأردني، وحفظ التحذيرات الخطيرة لكل سيارة حتى تأكيد الإصلاح.
+ * واجهة تطبيق كراجي — فورد إسكيب الهجينة (2005-2008) — الإصدار v0.5.0
+ * تدير الاتصال المستمر بقطعة KONNWEI KW906، الفحص الشامل، تسجيل الرحلات والتشخيص الحركي أثناء السير،
+ * الحساسات الحية، سجل المصاريف والوقود وتذكير الزيت بالدينار الأردني، وحفظ التحذيرات الخطيرة لكل سيارة.
  */
 
 (function () {
   const Engine = window.FordDiagEngine;
   const DtcDb = window.FordDtcDb;
   const Sensors = window.FordSensors;
+  const Trips = window.FordTripRecorder;
   const Costs = window.FordCosts;
 
   const STORAGE_KEY = "karaji_escape_v1";
+  const TRIPS_KEY = "karaji_escape_trips_v1";
   const COSTS_KEY = "karaji_escape_costs_v1";
   const COSTS_OLD_KEY = "karaji_escape_costs_old_v1";
   const COSTS_DRAFT_KEY = "karaji_escape_costs_draft_v1";
@@ -29,6 +31,9 @@
     lastSensorRound: null,
     liveSensorsActive: false,
     liveSensorsStartedAt: 0,
+    activeTripSession: null,
+    viewedTrip: null,
+    savedTrips: loadSavedTrips(),
     bleLogs: [],
     store: loadStore(),
     costsLedger: loadCostsLedger(),
@@ -45,6 +50,26 @@
     lastUndoToken: null,
     pendingCostsImport: null
   };
+
+  function loadSavedTrips() {
+    try {
+      const raw = localStorage.getItem(TRIPS_KEY);
+      if (!raw) return [];
+      const arr = JSON.parse(raw);
+      return Array.isArray(arr) ? arr : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function saveTripsStore() {
+    try {
+      localStorage.setItem(TRIPS_KEY, JSON.stringify(appState.savedTrips));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
 
   function loadCostsLedger() {
     try {
@@ -210,7 +235,7 @@
   }
 
   function switchSubTab(subName) {
-    const subs = ["wrong", "codes", "battery", "selftest", "fullread"];
+    const subs = ["wrong", "codes", "battery", "trip", "selftest", "fullread"];
     for (const s of subs) {
       const node = el(`subtab-${s}`);
       if (node) node.classList.toggle("hidden", s !== subName);
@@ -309,11 +334,11 @@
     const topTxt = el("persistent-warning-text");
     if (warnings.length > 0) {
       const codes = warnings.map((w) => w.code).join("، ");
-      topTxt.textContent = `تحذير خطير محفوظ لهذه السيارة (${codes}): لا تقُد السيارة قبل إصلاحها في كراج هايبرد. الفحص في وضع P فقط (قراءة فقط).`;
+      topTxt.textContent = `تحذير خطير محفوظ لهذه السيارة (${codes}): راجع مختص هايبرد ولا تلمس كابلات الجهد العالي البرتقالية. للفحص أثناء السير ابدأ «تسجيل رحلة» قبل التحرك وضع الهاتف جانباً.`;
       topBar.classList.remove("hidden");
     } else {
       topTxt.textContent =
-        "تنبيه سلامة: الفحص والسيارة واقفة تماماً في وضع P مع رفع فرامل اليد. التطبيق للقراءة فقط.";
+        "تنبيه سلامة: التطبيق للقراءة فقط. للفحص أثناء القيادة ابدأ «تسجيل رحلة» قبل التحرك وضع الهاتف جانباً دون الانشغال بالشاشة.";
       topBar.classList.remove("hidden");
     }
 
@@ -1074,9 +1099,7 @@
       badge.className = "status-badge" + (badgeLevel !== "neutral" ? ` ${badgeLevel}` : "");
     }
     if (btnLive) {
-      btnLive.textContent = active
-        ? "إيقاف التحديث الحي"
-        : "تشغيل التحديث الحي (أثناء الوقوف)";
+      btnLive.textContent = active ? "إيقاف التحديث الحي" : "تشغيل التحديث الحي";
       btnLive.className = active ? "btn btn-danger-outline" : "btn btn-secondary";
     }
     if (btnOnce) {
@@ -1094,7 +1117,7 @@
   }
 
   async function readSensorsSingle() {
-    if (appState.busy || appState.liveSensorsActive) return;
+    if (appState.busy || appState.liveSensorsActive || appState.activeTripSession) return;
     if (!appState.connected || !appState.elm) {
       alert("اتصل بقطعة KONNWEI أولاً (أو شغّل المحاكي).");
       return;
@@ -1103,10 +1126,12 @@
     setSensorsLiveUi(false, "جاري القراءة...", "warn");
     el("sensors-toast").textContent = "";
     try {
-      const round = await Sensors.readSensorsRound(appState.elm);
+      const allowMoving = Boolean(el("chk-sensors-allow-moving").checked);
+      const round = await Sensors.readSensorsRound(appState.elm, { allowMoving });
       if (round.movingStopped) {
-        setSensorsLiveUi(false, "متوقف (السيارة تتحرك)", "danger");
-        el("sensors-engine-text").textContent = `تم إيقاف قراءة الحساسات لأن السيارة تتحرك (${round.speedKmh} كم/س). الفحص الحي متاح أثناء الوقوف في P فقط.`;
+        const mph = (round.speedKmh / 1.609344).toFixed(0);
+        setSensorsLiveUi(false, "متوقف (السيارة تتحرك)", "warn");
+        el("sensors-engine-text").textContent = `السيارة تتحرك (${mph} ميل/س | ${round.speedKmh} كم/س). للفحص أثناء القيادة افتح «تسجيل رحلة»، أو فعّل خيار «وضع المرافق» أعلاه إن لم تكن أنت السائق.`;
         return;
       }
       updateSensorsDisplay(round);
@@ -1124,7 +1149,7 @@
       stopSensorsLive("تم إيقاف التحديث الحي.");
       return;
     }
-    if (appState.busy) return;
+    if (appState.busy || appState.activeTripSession) return;
     if (!appState.connected || !appState.elm) {
       alert("اتصل بقطعة KONNWEI أولاً (أو شغّل المحاكي).");
       return;
@@ -1143,13 +1168,15 @@
         break;
       }
       try {
-        const round = await Sensors.readSensorsRound(appState.elm);
+        const allowMoving = Boolean(el("chk-sensors-allow-moving").checked);
+        const round = await Sensors.readSensorsRound(appState.elm, { allowMoving });
         if (!appState.liveSensorsActive) break;
         if (round.movingStopped) {
+          const mph = (round.speedKmh / 1.609344).toFixed(0);
           stopSensorsLive(
-            `توقف التحديث الحي تلقائياً لأن السيارة تحركت (${round.speedKmh} كم/س).`
+            `توقف جدول الحساسات لتحرك السيارة (${mph} ميل/س). استخدم «تسجيل رحلة أثناء السير» أو فعّل خيار المرافق.`
           );
-          setSensorsLiveUi(false, "توقف بسبب الحركة", "danger");
+          setSensorsLiveUi(false, "توقف بسبب الحركة", "warn");
           break;
         }
         updateSensorsDisplay(round);
@@ -1940,6 +1967,26 @@
           : "تظهر بعد تغطية 500 كم بعداد منسجم";
     }
 
+    // ملخص الرحلات المسجلة لفحص استهلاك الوقود (المضخة مقابل المحرك)
+    const tripsSumEl = el("fuel-trips-summary");
+    const validFuelTrips = (appState.savedTrips || []).filter(
+      (tr) => tr.distanceKm >= 0.5 && tr.engineFuelLitres > 0.01
+    );
+    let tripsEngineKmL = null;
+    if (validFuelTrips.length > 0) {
+      const sumTripKm = validFuelTrips.reduce((s, tr) => s + tr.distanceKm, 0);
+      const sumTripMi = validFuelTrips.reduce((s, tr) => s + tr.distanceMi, 0);
+      const sumTripL = validFuelTrips.reduce((s, tr) => s + tr.engineFuelLitres, 0);
+      tripsEngineKmL = sumTripL > 0 ? sumTripKm / sumTripL : null;
+      const tripsMpg = tripsEngineKmL ? tripsEngineKmL * 2.3521458 : null;
+      if (tripsSumEl) {
+        tripsSumEl.textContent = `إجمالي الرحلات المسجلة على الهاتف (${validFuelTrips.length} رحلة): ${sumTripMi.toFixed(1)} ميل (${sumTripKm.toFixed(1)} كم) — استهلاك المحرك المحسوب: نحو ${tripsEngineKmL.toFixed(1)} كم/لتر (${tripsMpg.toFixed(1)} MPG).`;
+      }
+    } else if (tripsSumEl) {
+      tripsSumEl.textContent =
+        "لم تُسجّل رحلات أثناء السير بعد. سجّل رحلاتك من «فحص السيارة -> تسجيل رحلة» لمقارنة استهلاك المحرك باستهلاك المضخة.";
+    }
+
     // قائمة فترات فحص الوقود
     const stretchesWrap = el("fuel-stretches-list");
     stretchesWrap.innerHTML = "";
@@ -1953,11 +2000,14 @@
         const row = document.createElement("div");
         row.className = "saved-scan-row";
         const right = document.createElement("div");
-        right.textContent = `${st.fromWhen.slice(0, 10)} إلى ${st.toWhen.slice(0, 10)} (${Math.round(st.distKm)} كم / ${st.litresL.toFixed(1)} لتر)`;
+        right.textContent = `${st.fromWhen.slice(0, 10)} إلى ${st.toWhen.slice(0, 10)} (${(st.distKm / 1.609344).toFixed(0)} ميل / ${st.litresL.toFixed(1)} لتر)`;
         const left = document.createElement("span");
         left.className = "mono";
+        const engSide = tripsEngineKmL
+          ? `متوسط المحرك المسجل: نحو ${tripsEngineKmL.toFixed(1)} كم/لتر`
+          : "المحرك: لا رحلات مسجلة بعد";
         left.textContent = st.validForAverage
-          ? `المضخة: ${st.kmPerL.toFixed(1)} كم/لتر | المحرك: لا رحلات مسجلة`
+          ? `المضخة: ${st.kmPerL.toFixed(1)} كم/لتر | ${engSide}`
           : `${st.kmPerL.toFixed(1)} كم/لتر (مستبعد — راجع القيم)`;
         row.appendChild(right);
         row.appendChild(left);
@@ -2514,6 +2564,360 @@
       appState.pendingCostsImport = null;
       el("costs-import-preview-box").classList.add("hidden");
     });
+
+    bindTripEvents();
+  }
+
+  // ==================== قسم تسجيل الرحلات والفحص أثناء السير (v0.5) ====================
+
+  function openTripRecorderScreen() {
+    stopSensorsLive();
+    switchMainTab("check");
+    switchSubTab("trip");
+  }
+
+  function updateTripLiveDisplay(upd) {
+    const s = upd.sample;
+    const v = s.values;
+    el("trip-live-meta").textContent = `${upd.samplesCount} عينة | ${Math.round(upd.elapsedSec)} ث`;
+
+    if (v.speed_mph !== null) {
+      el("trip-live-speed").textContent = `${v.speed_mph.toFixed(1)} mph (${Math.round(v.speed_kmh)} كم/س)`;
+    } else {
+      el("trip-live-speed").textContent = "غير مقروء";
+    }
+    el("trip-live-dist").textContent = `المسافة: ${upd.distanceMi.toFixed(2)} ميل (${upd.distanceKm.toFixed(2)} كم)`;
+
+    el("trip-live-delta").textContent =
+      v.mod_delta !== null ? `${v.mod_delta.toFixed(2)} V` : "غير مقروء";
+    const socStr = v.soc !== null ? `${v.soc.toFixed(1)}%` : "—";
+    const pvStr = v.pack_v !== null ? `${v.pack_v.toFixed(1)}V` : "—";
+    el("trip-live-soc").textContent = `الشحن: ${socStr} | الجهد: ${pvStr}`;
+
+    const disStr = v.dis_lim !== null ? v.dis_lim.toFixed(0) : "—";
+    const chgStr = v.chg_lim !== null ? v.chg_lim.toFixed(0) : "—";
+    el("trip-live-limits").textContent = `${disStr} / ${chgStr} A`;
+    el("trip-live-btemp").textContent =
+      v.mod_tmax !== null
+        ? `حرارة الخلايا: أعلى ${Math.round(v.mod_tmax)}°C / متوسط ${Math.round(v.mod_tavg)}°C`
+        : "حرارة الخلايا: غير مقروء";
+
+    el("trip-live-mect").textContent = v.mect !== null ? `${Math.round(v.mect)} °C` : "غير مقروء";
+
+    const ectStr = v.ect !== null ? `${Math.round(v.ect)}°C` : "—";
+    const rpmStr = v.rpm !== null ? `${Math.round(v.rpm)} rpm` : "—";
+    el("trip-live-engine").textContent = `${ectStr} | ${rpmStr}`;
+    el("trip-live-aux").textContent = v.aux_v !== null ? `شحن 12V: ${v.aux_v.toFixed(2)} V` : "شحن 12V: —";
+
+    if (v.total_trim !== null) {
+      const sign = v.total_trim > 0 ? "+" : "";
+      el("trip-live-trim").textContent = `${sign}${v.total_trim.toFixed(1)} %`;
+    } else {
+      el("trip-live-trim").textContent = "— %";
+    }
+  }
+
+  function recordPersistentWarningsFromTrip(tripRec) {
+    const rec = currentCarRecord();
+    const dateStr = new Date().toLocaleDateString("ar-JO", {
+      year: "numeric",
+      month: "short",
+      day: "numeric"
+    });
+    let changed = false;
+
+    for (const hw of tripRec.persistentHeatWarnings || []) {
+      const exists = rec.savedWarnings.find((w) => w.code === hw.code);
+      const item = Object.assign({ date: dateStr }, hw);
+      if (exists) Object.assign(exists, item);
+      else rec.savedWarnings.push(item);
+      changed = true;
+    }
+
+    if (changed) {
+      saveStore();
+      renderPersistentWarningsAndHomeVerdict();
+    }
+  }
+
+  async function startTripRecording(opts = {}) {
+    if (appState.busy || appState.activeTripSession) return;
+    stopSensorsLive();
+    if (!appState.connected || !appState.elm) {
+      alert("اتصل بقطعة KONNWEI أولاً من الرئيسية (أو شغّل المحاكي).");
+      return;
+    }
+
+    const modeVal = opts.forceMode || el("select-trip-mode").value;
+    const watchParked = modeVal === "watch";
+    const note = opts.forceNote !== undefined ? opts.forceNote : el("input-trip-note").value;
+
+    appState.busy = true;
+    await acquireWakeLock();
+
+    el("trip-status-badge").className = "status-badge ok";
+    el("trip-status-badge").textContent = watchParked ? "مراقبة نشطة" : "يسجّل أثناء السير";
+    el("btn-trip-start").disabled = true;
+    el("trip-active-card").classList.remove("hidden");
+    el("trip-live-headline").textContent = watchParked
+      ? "جاري المراقبة المتصلة أثناء الوقوف..."
+      : "جاري تسجيل الرحلة أثناء السير (اترك الهاتف جانباً)...";
+    el("btn-trip-stop").textContent = "إيقاف التسجيل وإصدار التقرير التشخيصي";
+    el("trip-live-toast").textContent = "جاري قراءة أكواد البداية وتجهيز العينات...";
+    el("trip-live-events-count").textContent = "العلامات والأحداث: 0";
+
+    const session = new Trips.TripSession(appState.elm, {
+      note,
+      watchParked,
+      codeEverySec: opts.codeEverySec,
+      samplePauseMs: opts.samplePauseMs,
+      maxSamples: opts.maxSamples || 0,
+      onUpdate: (upd) => {
+        updateTripLiveDisplay(upd);
+        if (opts.onSampleHook) opts.onSampleHook(upd);
+      },
+      onEvent: (ev) => {
+        el("trip-live-events-count").textContent = `العلامات والأحداث: ${session.events.length}`;
+        el("trip-live-toast").textContent = `[${ev.t} ث] ${ev.detail}`;
+      }
+    });
+
+    appState.activeTripSession = session;
+
+    try {
+      const completed = await session.run();
+      appState.viewedTrip = completed;
+
+      // حفظ أحدث 15 رحلة مسجلة على الهاتف
+      appState.savedTrips.unshift(completed);
+      if (appState.savedTrips.length > 15) {
+        appState.savedTrips = appState.savedTrips.slice(0, 15);
+      }
+      saveTripsStore();
+      recordPersistentWarningsFromTrip(completed);
+
+      renderTripReport(completed);
+      renderSavedTripsList();
+      renderCostsAll(); // لتحديث ملخص فحص الوقود من الرحلات
+    } catch (err) {
+      alert("حدث خطأ أثناء تسجيل الرحلة: " + (err.message || err));
+    } finally {
+      appState.activeTripSession = null;
+      appState.busy = false;
+      el("btn-trip-start").disabled = false;
+      el("trip-active-card").classList.add("hidden");
+      el("trip-status-badge").className = "status-badge";
+      el("trip-status-badge").textContent = "جاهز للتسجيل";
+      await releaseWakeLock();
+    }
+  }
+
+  function renderTripReport(trip) {
+    if (!trip) return;
+    appState.viewedTrip = trip;
+    const card = el("trip-result-card");
+    card.classList.remove("hidden");
+
+    el("trip-result-title").textContent = trip.watchParked
+      ? "تقرير المراقبة المتصلة أثناء الوقوف"
+      : "تقرير التشخيص الحركي للرحلة (تحت الحمل)";
+    el("trip-result-summary-badge").textContent = `${trip.samplesCount} عينة | ${trip.distanceMi.toFixed(2)} ميل (${trip.durationSec} ث)`;
+
+    const vis = el("trip-findings-visual");
+    vis.innerHTML = "";
+
+    for (const u of trip.urgentFindings || []) {
+      const div = document.createElement("div");
+      div.className = "finding-item lvl-4";
+      const p = document.createElement("p");
+      p.className = "finding-line";
+      p.textContent = u;
+      div.appendChild(p);
+      vis.appendChild(div);
+    }
+
+    for (const w of trip.loadWarnings || []) {
+      const div = document.createElement("div");
+      div.className = "finding-item lvl-2";
+      const p = document.createElement("p");
+      p.className = "finding-line";
+      p.textContent = w;
+      div.appendChild(p);
+      vis.appendChild(div);
+    }
+
+    for (const f of trip.plainFacts || []) {
+      const div = document.createElement("div");
+      div.className = "finding-item";
+      const p = document.createElement("p");
+      p.className = "finding-line";
+      p.textContent = f;
+      div.appendChild(p);
+      vis.appendChild(div);
+    }
+
+    el("trip-report-preview").textContent = trip.reportText || "";
+  }
+
+  function renderSavedTripsList() {
+    const wrap = el("saved-trips-list");
+    if (!wrap) return;
+    wrap.innerHTML = "";
+    const list = appState.savedTrips || [];
+    if (list.length === 0) {
+      const p = document.createElement("p");
+      p.className = "muted-note";
+      p.textContent = "لا توجد رحلات مسجلة على الهاتف بعد.";
+      wrap.appendChild(p);
+      return;
+    }
+
+    for (const tr of list) {
+      const row = document.createElement("div");
+      row.className = "saved-scan-row";
+
+      const info = document.createElement("div");
+      const dt = tr.startedIso ? tr.startedIso.slice(0, 16).replace("T", " ") : "";
+      const kmlTxt = tr.engineKmPerL ? ` | ${tr.engineKmPerL} كم/لتر (${tr.engineMpg} MPG)` : "";
+      info.textContent = `${dt} — ${tr.distanceMi.toFixed(2)} ميل (${tr.samplesCount} عينة، ${tr.durationSec} ث)${kmlTxt}`;
+
+      const btns = document.createElement("div");
+      btns.className = "button-row";
+
+      const viewBtn = document.createElement("button");
+      viewBtn.type = "button";
+      viewBtn.className = "btn btn-secondary btn-sm";
+      viewBtn.textContent = "عرض التقرير";
+      viewBtn.addEventListener("click", () => {
+        renderTripReport(tr);
+        el("trip-result-card").scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+
+      const csvBtn = document.createElement("button");
+      csvBtn.type = "button";
+      csvBtn.className = "btn btn-secondary btn-sm";
+      csvBtn.textContent = "CSV";
+      csvBtn.addEventListener("click", () => {
+        const stamp = (tr.startedIso || "").slice(0, 19).replace(/[:T]/g, "-");
+        downloadTextFile(tr.dataCsv || "", `escape2007-trip-${stamp}_data.csv`, "text/csv;charset=utf-8");
+      });
+
+      btns.appendChild(viewBtn);
+      btns.appendChild(csvBtn);
+      row.appendChild(info);
+      row.appendChild(btns);
+      wrap.appendChild(row);
+    }
+  }
+
+  async function runSimulatedDriveTrip() {
+    const simLink = new Engine.SimEscape2007Link("faulty_escape2007", appendBleLog);
+    simLink.delayMs = 4;
+    await startSession(simLink, false);
+    openTripRecorderScreen();
+
+    // محاكاة تسارع واقعي على فورد إسكيب 2007: ارتفاع السرعة إلى 48 ميل/س وتباعد مجموعات البطارية تحت الحمل إلى 1.45V
+    simLink.speedKmh = 35;
+    simLink.simOverrides = { rpm: 1850, loadPct: 55, mafGs: 14.2, modDeltaV: 0.35, disLimA: 48, mectC: 34, ectC: 64 };
+
+    await startTripRecording({
+      forceMode: "drive",
+      forceNote: "رحلة محاكاة تحت التسارع لاختبار توازن البطارية والعزل",
+      samplePauseMs: 80,
+      maxSamples: 8,
+      onSampleHook: (upd) => {
+        if (upd.samplesCount === 3) {
+          // محاكاة طلوع مرتفع: تباعد المجموعات يقفز إلى 1.45V وحد التفريغ يهبط إلى 12A
+          simLink.speedKmh = 78; // ~48.5 mph
+          simLink.simOverrides = {
+            rpm: 2650,
+            loadPct: 78,
+            mafGs: 26.5,
+            modDeltaV: 1.45,
+            disLimA: 12,
+            mectC: 42,
+            ectC: 67,
+            modTempsHex: "62491146422B44" // 30 / 28 / 26 C
+          };
+        } else if (upd.samplesCount === 6) {
+          simLink.speedKmh = 50;
+          simLink.simOverrides = {
+            rpm: 1600,
+            loadPct: 40,
+            mafGs: 11.0,
+            modDeltaV: 0.25,
+            disLimA: 42,
+            mectC: 41,
+            ectC: 68,
+            modTempsHex: "62491146422B44"
+          };
+        }
+      }
+    });
+    simLink.speedKmh = 0;
+    simLink.simOverrides = {};
+  }
+
+  function bindTripEvents() {
+    el("btn-home-start-trip").addEventListener("click", openTripRecorderScreen);
+    el("btn-sensors-goto-trip").addEventListener("click", openTripRecorderScreen);
+    el("btn-sim-drive-trip").addEventListener("click", runSimulatedDriveTrip);
+
+    el("btn-trip-start").addEventListener("click", () => startTripRecording());
+
+    el("btn-trip-marker").addEventListener("click", () => {
+      if (!appState.activeTripSession) return;
+      appState.activeTripSession.addMarker();
+      el("trip-live-toast").textContent = "تم تسجيل علامة السائق؛ ستظهر مع القراءات اللحظية في التقرير.";
+    });
+
+    el("btn-trip-stop").addEventListener("click", () => {
+      if (!appState.activeTripSession) return;
+      const count = appState.activeTripSession.requestStop();
+      if (count === 1) {
+        el("btn-trip-stop").textContent = "جاري قراءة أكواد النهاية... (اضغط مرة ثانية للإيقاف الفوري)";
+        el("trip-live-toast").textContent = "جاري إنهاء العينة وقراءة أكواد نهاية الرحلة...";
+      } else {
+        el("trip-live-toast").textContent = "تم طلب الإيقاف الفوري وتخطي قراءة أكواد النهاية.";
+      }
+    });
+
+    el("btn-copy-trip-report").addEventListener("click", () => {
+      if (!appState.viewedTrip) return;
+      copyTextWithToast(
+        appState.viewedTrip.reportText,
+        "trip-report-toast",
+        "تم نسخ تقرير الرحلة التشخيصي للحافظة."
+      );
+    });
+
+    el("btn-share-trip").addEventListener("click", async () => {
+      if (!appState.viewedTrip) return;
+      if (navigator.share) {
+        try {
+          await navigator.share({
+            title: "تقرير رحلة — كراجي فورد إسكيب الهجينة",
+            text: appState.viewedTrip.reportText
+          });
+          return;
+        } catch (_) {}
+      }
+      await copyTextWithToast(
+        appState.viewedTrip.reportText,
+        "trip-report-toast",
+        "تم نسخ تقرير الرحلة التشخيصي للحافظة."
+      );
+    });
+
+    el("btn-download-trip-csv").addEventListener("click", () => {
+      if (!appState.viewedTrip) return;
+      const stamp = (appState.viewedTrip.startedIso || "").slice(0, 19).replace(/[:T]/g, "-");
+      downloadTextFile(
+        appState.viewedTrip.dataCsv || "",
+        `escape2007-trip-${stamp}_data.csv`,
+        "text/csv;charset=utf-8"
+      );
+    });
   }
 
   document.addEventListener("DOMContentLoaded", () => {
@@ -2527,6 +2931,7 @@
     renderDriverFlags();
     renderPersistentWarningsAndHomeVerdict();
     renderSavedScansList();
+    renderSavedTripsList();
     renderCostsAll();
   });
 })();

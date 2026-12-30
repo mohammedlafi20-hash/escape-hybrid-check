@@ -11,7 +11,7 @@
     root.FordDtcDb ||
     (typeof require === "function" ? require("./dtc-db.js") : null);
 
-  const APP_VERSION = "0.3.0";
+  const APP_VERSION = "0.5.0";
 
   // ---- 1. حارس القراءة فقط (Read-Only Guard) ----
 
@@ -300,6 +300,8 @@
       this.connected = false;
       this.curEcu = "7E0";
       this.speedKmh = 0;
+      this.delayMs = 10;
+      this.simOverrides = {}; // يسمح بمحاكاة تغيّر الحمل أثناء السير
       this._reply = "";
     }
 
@@ -319,6 +321,7 @@
     async sendAscii(str) {
       const c = str.trim().toUpperCase();
       const healthy = this.profile === "healthy";
+      const ov = this.simOverrides || {};
       let out = "OK";
 
       if (c === "ATZ" || c === "ATI") out = "ELM327 v1.5";
@@ -340,17 +343,25 @@
         else if (c === "0120") out = "4120900FE011";
         else if (c === "0140") out = "41407A1C0000";
         else if (c === "0101") out = healthy ? "410100076500" : "410182076504";
-        else if (c === "0104") out = "41043A";
-        else if (c === "0105") out = healthy ? "410580" : "41056A";
-        else if (c === "0106") out = healthy ? "410681" : "410686";
+        else if (c === "0104") {
+          const ld = typeof ov.loadPct === "number" ? Math.round((ov.loadPct * 255) / 100) : 0x3a;
+          out = "4104" + Math.max(0, Math.min(255, ld)).toString(16).toUpperCase().padStart(2, "0");
+        } else if (c === "0105") {
+          const ectByte = typeof ov.ectC === "number" ? Math.round(ov.ectC + 40) : healthy ? 0x80 : 0x6a;
+          out = "4105" + Math.max(0, Math.min(255, ectByte)).toString(16).toUpperCase().padStart(2, "0");
+        } else if (c === "0106") out = healthy ? "410681" : "410686";
         else if (c === "0107") out = healthy ? "41077E" : "41078E";
         else if (c === "010B") out = "410B22"; // 34 kPa MAP
-        else if (c === "010C") out = "410C16C4"; // 1457 rpm
-        else if (c === "010D") out = "410D" + Math.max(0, Math.min(255, Math.round(this.speedKmh))).toString(16).toUpperCase().padStart(2, "0");
+        else if (c === "010C") {
+          const rpm4 = typeof ov.rpm === "number" ? Math.round(ov.rpm * 4) : 0x16c4;
+          out = "410C" + Math.max(0, Math.min(65535, rpm4)).toString(16).toUpperCase().padStart(4, "0");
+        } else if (c === "010D") out = "410D" + Math.max(0, Math.min(255, Math.round(this.speedKmh))).toString(16).toUpperCase().padStart(2, "0");
         else if (c === "010E") out = "410E9C"; // 14.0 deg
         else if (c === "010F") out = "410F37"; // 15C
-        else if (c === "0110") out = "41100195"; // 4.05 g/s MAF
-        else if (c === "0111") out = "411126"; // 14.9%
+        else if (c === "0110") {
+          const maf100 = typeof ov.mafGs === "number" ? Math.round(ov.mafGs * 100) : 0x0195;
+          out = "4110" + Math.max(0, Math.min(65535, maf100)).toString(16).toUpperCase().padStart(4, "0");
+        } else if (c === "0111") out = "411126"; // 14.9%
         else if (c === "0114") out = "41148C00"; // 0.70V
         else if (c === "0115") out = "411586FF"; // 0.67V
         else if (c === "0121") out = healthy ? "41210000" : "4121027F";
@@ -406,9 +417,12 @@
         else if (c === "03") out = "4300";
         else if (c === "07") out = "4700";
         else if (c === "0A") out = "7F0A11";
-        else if (c === "1800FF00") out = "5800";
+        else if (c === "1800FF00") out = ov.extra7E1OwnHex || "5800";
         else if (c === "22490B") out = "62490B2EBF"; // 365.2V
-        else if (c === "224983") out = "62498337"; // 15C MECS
+        else if (c === "224983") {
+          const mectByte = typeof ov.mectC === "number" ? Math.round(ov.mectC + 40) : 0x37;
+          out = "624983" + Math.max(0, Math.min(255, mectByte)).toString(16).toUpperCase().padStart(2, "0");
+        }
         else if (c === "224970") out = "6249700014"; // 20C motor coil
         else if (c === "224972") out = "6249720013"; // 19C gen coil
         else if (c === "221674") out = "62167401E3"; // 15.8C eCVT
@@ -423,11 +437,16 @@
           out = healthy ? "5800" : "008\r0:58020A1F200A\r1:A7600000000000";
         } else if (c === "224923") out = "62492386A7"; // 52.6%
         else if (c === "22490B") out = "62490B2EBF"; // 365.2V
-        else if (c === "22A911") out = "62A91103"; // 0.15V
-        else if (c === "22A914") out = "7F2231"; // مرفوض في هذه السيارة
-        else if (c === "224911") out = "6249113D3A2B3C"; // 21 / 20 / 18 C
+        else if (c === "22A911") {
+          const mdByte = typeof ov.modDeltaV === "number" ? Math.round(ov.modDeltaV / 0.05) : 0x03;
+          out = "62A911" + Math.max(0, Math.min(255, mdByte)).toString(16).toUpperCase().padStart(2, "0");
+        } else if (c === "22A914") out = "7F2231"; // مرفوض في هذه السيارة
+        else if (c === "224911") out = ov.modTempsHex || "6249113D3A2B3C"; // 21 / 20 / 18 C
         else if (c === "22A912") out = healthy ? "62A9128A" : "62A9121B"; // 69A vs 13.5A (cold battery)
-        else if (c === "22A90F") out = "62A90F70"; // 56.0A
+        else if (c === "22A90F") {
+          const disByte = typeof ov.disLimA === "number" ? Math.round(ov.disLimA * 2) : 0x70;
+          out = "62A90F" + Math.max(0, Math.min(255, disByte)).toString(16).toUpperCase().padStart(2, "0");
+        }
         else out = "NO DATA";
       } else if (this.curEcu === "760") {
         if (c === "0100") out = "7F0111";
@@ -438,7 +457,7 @@
         out = "NO DATA";
       }
 
-      await sleep(10);
+      if (this.delayMs > 0) await sleep(this.delayMs);
       this._reply = `${out}\r>`;
     }
 
