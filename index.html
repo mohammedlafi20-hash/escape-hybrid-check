@@ -17,24 +17,31 @@
     href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="./index.css?v=0.5.2" />
+  <link rel="stylesheet" href="./index.css?v=0.6.0" />
 </head>
 <body>
   <!-- شريط التحذير الخطير المحفوظ لكل سيارة (يظهر في كل الصفحات ولا يزول إلا بعد الإصلاح) -->
   <div id="persistent-warning-bar" class="persistent-warning-bar" role="alert">
     <div class="persistent-warning-inner">
       <span id="persistent-warning-text">
-        تنبيه سلامة: التطبيق للقراءة فقط. للفحص أثناء القيادة افتح تبويب «تسجيل رحلة» في الأسفل وابدأ التسجيل قبل التحرك وضع الهاتف جانباً.
+        تنبيه سلامة: التطبيق للقراءة فقط ما دام وضع الميكانيكي مقفلاً. للفحص أثناء القيادة افتح تبويب «تسجيل رحلة» في الأسفل وابدأ التسجيل قبل التحرك وضع الهاتف جانباً.
       </span>
     </div>
   </div>
 
   <!-- الشريط العلوي مع زر المزيد -->
   <header class="topbar">
+    <!-- يظهر في كل الشاشات ما دام وضع الميكانيكي مفتوحاً -->
+    <div id="mechanic-bar" class="mechanic-bar hidden" role="status">
+      <div class="mechanic-bar-inner">
+        <span id="mechanic-bar-text"></span>
+        <button id="btn-mechanic-lock" type="button" class="mechanic-lock-btn">إقفال الآن</button>
+      </div>
+    </div>
     <div class="topbar-inner">
       <div class="app-brand">
         <h1>كراجي — فورد إسكيب الهجينة</h1>
-        <span class="app-brand-sub">إصدار v0.5.2 (إصلاح تنزيل ملف الرحلة)</span>
+        <span class="app-brand-sub">إصدار v0.6.0 (وضع الميكانيكي المقفل)</span>
       </div>
       <div class="topbar-actions">
         <span id="conn-badge" class="status-badge">غير متصل</span>
@@ -935,11 +942,96 @@
         </div>
       </section>
 
-      <section class="card">
-        <h2>وضع الميكانيكي (مسح الأعطال)</h2>
+      <section id="mech-card" class="card">
+        <div class="card-header">
+          <h2>وضع الميكانيكي المقفل (مسح الأكواد)</h2>
+          <span id="mech-status-badge" class="status-badge">مقفل</span>
+        </div>
         <p class="muted-note">
-          مسح الأعطال معطّل برمجياً في هذه النسخة (حارس القراءة فقط مفعّل) التزاماً بقاعدة عدم مسح أي كود قبل تشخيص العطل الحقيقي وإصلاحه. سنضيف وضع الميكانيكي المقفل متى طلبته بعد الإصلاح.
+          المسح لا يُصلح عطلاً، فلا تمسح إلا بعد التشخيص والإصلاح. يشمل المسح كمبيوتر المحرك (7E0)، وكمبيوتر القير (7E1) تجريبياً. أما كمبيوتر بطارية الهايبرد (745) فلا يُمسح من هنا، ويحتاج FORScan أو Ford IDS.
         </p>
+
+        <div id="mech-locked" class="button-stack">
+          <label class="field-group">
+            <span class="field-label">اكتب MECHANIC لفتح الوضع مدة 30 دقيقة</span>
+            <input type="text" id="mech-unlock-word" class="text-input mono-input" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false" />
+          </label>
+          <label id="mech-unlock-pin-wrap" class="field-group hidden">
+            <span class="field-label">الرمز</span>
+            <input type="password" id="mech-unlock-pin" class="text-input mono-input" inputmode="numeric" autocomplete="off" />
+          </label>
+          <button id="btn-mech-unlock" type="button" class="btn btn-danger-outline">فتح وضع الميكانيكي</button>
+        </div>
+
+        <div id="mech-open" class="button-stack hidden">
+          <h3>1. اختر الوحدة وحضّر اللقطة</h3>
+          <label class="check-row">
+            <input type="checkbox" id="chk-mech-engine" checked />
+            <span>كمبيوتر المحرك والقدرة (7E0)</span>
+          </label>
+          <label class="check-row">
+            <input type="checkbox" id="chk-mech-tcm" disabled />
+            <span>كمبيوتر القير الهجين (7E1) — تجريبي</span>
+          </label>
+          <div id="mech-tcm-row" class="field-group">
+            <label class="field-label" for="mech-tcm-word">اكتب TCM لتفعيل خيار القير</label>
+            <div class="inline-input-row">
+              <input type="text" id="mech-tcm-word" class="text-input mono-input" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false" />
+              <button id="btn-mech-tcm" type="button" class="btn btn-secondary btn-sm">تفعيل</button>
+            </div>
+          </div>
+          <p class="muted-note">
+            أوقف السيارة تماماً على P مع فرامل اليد. يقرأ التطبيق كل الأكواد ويحفظها على الهاتف قبل عرض المسح.
+          </p>
+          <button id="btn-mech-prepare" type="button" class="btn btn-primary">قراءة كاملة وحفظ لقطة ما قبل المسح</button>
+
+          <div id="mech-plan-box" class="button-stack hidden">
+            <h3>2. راجع الخطة وأكّد</h3>
+            <div id="mech-plan-body" class="button-stack"></div>
+            <div id="mech-confirm-row" class="button-stack">
+              <label class="field-group">
+                <span class="field-label">اكتب CLEAR خلال 10 دقائق من اللقطة</span>
+                <input type="text" id="mech-clear-word" class="text-input mono-input" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false" />
+              </label>
+              <button id="btn-mech-execute" type="button" class="btn btn-danger-solid">مسح الأكواد المذكورة الآن</button>
+            </div>
+            <button id="btn-mech-cancel" type="button" class="btn btn-secondary">إلغاء</button>
+          </div>
+        </div>
+
+        <div id="mech-toast" class="toast-line" role="status"></div>
+
+        <div id="mech-result-box" class="button-stack hidden">
+          <h3>نتيجة المسح</h3>
+          <div id="mech-result-body" class="button-stack"></div>
+        </div>
+
+        <details class="mechanic-details">
+          <summary>سجل التدقيق ولقطات ما قبل المسح</summary>
+          <p class="muted-note">
+            سجل إضافة فقط، ولا يملك التطبيق زراً لحذفه. لكن مسح بيانات المتصفح يمحوه، فصدّر نسخة منه.
+          </p>
+          <pre id="mech-audit-view" class="log-box"></pre>
+          <div class="button-row">
+            <button id="btn-mech-audit-copy" type="button" class="btn btn-secondary btn-sm">نسخ السجل</button>
+            <button id="btn-mech-audit-download" type="button" class="btn btn-secondary btn-sm">تصدير السجل</button>
+          </div>
+          <div id="mech-audit-toast" class="toast-line" aria-live="polite"></div>
+          <div id="mech-snapshots-list" class="button-stack"></div>
+        </details>
+
+        <details class="mechanic-details">
+          <summary>رمز الفتح (اختياري)</summary>
+          <p class="muted-note">
+            يمنع الفتح سهواً فقط، ولا يحمي من شخص يحمل هاتفك، لأن إزالته لا تطلب الرمز القديم.
+            <span id="mech-pin-state"></span>
+          </p>
+          <div class="inline-input-row">
+            <input type="password" id="mech-pin-new" class="text-input mono-input" inputmode="numeric" autocomplete="off" aria-label="رمز جديد من 4 إلى 8 أرقام" placeholder="4 إلى 8 أرقام" />
+            <button id="btn-mech-pin-save" type="button" class="btn btn-secondary btn-sm">حفظ</button>
+          </div>
+          <button id="btn-mech-pin-remove" type="button" class="btn btn-secondary btn-sm hidden">إزالة الرمز</button>
+        </details>
       </section>
 
       <section class="card">
@@ -965,11 +1057,12 @@
     </div>
   </nav>
 
-  <script src="./src/dtc-db.js?v=0.5.2"></script>
-  <script src="./src/diag-engine.js?v=0.5.2"></script>
-  <script src="./src/sensors.js?v=0.5.2"></script>
-  <script src="./src/trip-recorder.js?v=0.5.2"></script>
-  <script src="./src/costs.js?v=0.5.2"></script>
-  <script src="./app.js?v=0.5.2"></script>
+  <script src="./src/dtc-db.js?v=0.6.0"></script>
+  <script src="./src/diag-engine.js?v=0.6.0"></script>
+  <script src="./src/sensors.js?v=0.6.0"></script>
+  <script src="./src/trip-recorder.js?v=0.6.0"></script>
+  <script src="./src/costs.js?v=0.6.0"></script>
+  <script src="./src/mechanic-mode.js?v=0.6.0"></script>
+  <script src="./app.js?v=0.6.0"></script>
 </body>
 </html>

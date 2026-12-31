@@ -1280,4 +1280,67 @@ body {
   background-color: #7a1c13;
 }
 
+/* ==================== إضافات الإصدار v0.6: وضع الميكانيكي المقفل ==================== */
 
+.mechanic-bar {
+  margin: -0.65rem -1rem 0.65rem;
+  padding: 0.45rem 1rem;
+  background-color: #c4160a;
+  border-bottom: 3px solid #5c0f08;
+  color: #ffffff;
+  font-size: 0.9rem;
+  font-weight: 700;
+}
+
+.mechanic-bar-inner {
+  max-width: 760px;
+  margin: 0 auto;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.mechanic-lock-btn {
+  appearance: none;
+  flex-shrink: 0;
+  min-height: 44px;
+  padding: 0.3rem 0.9rem;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background-color: #ffffff;
+  color: #7a1c13;
+  font-family: var(--font-arabic);
+  font-size: 0.9rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.mech-plan-codes {
+  margin: 0;
+  font-weight: 700;
+  color: var(--danger-text);
+}
+
+/* اسم القطعة الطويل كان يوسّع الصفحة ويزيح شريط التنقل السفلي على الآيفون */
+.app-brand {
+  flex: 1 1 55%;
+  min-width: 0;
+}
+
+.topbar-actions {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 48%;
+}
+
+#conn-badge {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.more-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}

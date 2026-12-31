@@ -1,7 +1,8 @@
 "use strict";
 
 /**
- * محرك الفحص والتشخيص لفورد إسكيب الهجينة (2005-2008) — للقراءة فقط.
+ * محرك الفحص والتشخيص لفورد إسكيب الهجينة (2005-2008).
+ * كل المسارات للقراءة فقط، إلا Elm327Session.writeOnce: مسار الكتابة الوحيد (الخدمة 04 على 7E0 أو 7E1 بتذكرة).
  * يطابق منطق Elm327.java + Obd.java + EscHybrid.java + Diag.java + Findings.java + HomeVerdict.java
  * مع جميع إصلاحات Ford Tool_Karaji 0.4 الستة وفلتر البلوتوث المباشر لقطعة KONNWEI KW906.
  */
@@ -11,7 +12,7 @@
     root.FordDtcDb ||
     (typeof require === "function" ? require("./dtc-db.js") : null);
 
-  const APP_VERSION = "0.5.2";
+  const APP_VERSION = "0.6.0";
 
   // ---- 1. حارس القراءة فقط (Read-Only Guard) ----
 
@@ -44,6 +45,36 @@
       );
     }
     return clean;
+  }
+
+  // الطلبات الوحيدة التي يجوز لـ writeOnce إرسالها. لا يُضاف إليها 745 ولا 760 أبداً.
+  const WRITE_ALLOWED = Object.freeze({ "7E0": "04", "7E1": "04" });
+
+  function notSentError(msg) {
+    const err = new Error(msg);
+    err.notSent = true;
+    return err;
+  }
+
+  /**
+   * تفسير سطور الرد على الخدمة 04. الرد 7F 04 78 معناه «تسلّمت الطلب فانتظر» وليس رفضاً،
+   * فلا يُحسم به شيء ما لم يتبعه رد نهائي.
+   */
+  function parseClearReply(lines) {
+    let final = null;
+    let pending = false;
+    for (const line of lines) {
+      const l = line.toUpperCase().replace(/\s+/g, "");
+      if (/^44([0-9A-F]{2})*$/.test(l)) {
+        final = { outcome: "ACCEPTED", nrc: null };
+        continue;
+      }
+      const m = /^7F04([0-9A-F]{2})/.exec(l);
+      if (!m) continue;
+      if (m[1] === "78") pending = true;
+      else final = { outcome: "REFUSED", nrc: parseInt(m[1], 16) };
+    }
+    return { final, pending };
   }
 
   function sleep(ms) {
@@ -87,6 +118,7 @@
       this.rx = null;
       this.tx = null;
       this.serviceUuid = null;
+      this.workingWrite = null;
       this.buffer = "";
       this.connected = false;
       this._onValueChanged = this._handleNotification.bind(this);
@@ -220,7 +252,11 @@
       this.buffer = "";
     }
 
-    async sendAscii(str) {
+    /**
+     * once: للأمر الذي لا يجوز تكراره. يُرسل بالطريقة التي نجحت في القراءات السابقة وحدها،
+     * لأن التحول إلى طريقة ثانية بعد فشل الأولى قد يرسل الأمر مرتين.
+     */
+    async sendAscii(str, { once = false } = {}) {
       if (!this.connected || !this.tx) {
         throw new Error("انقطع الاتصال بالقطعة؛ أعد الاتصال أولاً.");
       }
@@ -230,22 +266,25 @@
       }
       const chunkSize = 20;
       const props = this.tx.properties || {};
+      let preferred = "writeValue";
+      if (props.writeWithoutResponse && typeof this.tx.writeValueWithoutResponse === "function") {
+        preferred = "writeValueWithoutResponse";
+      } else if (props.write && typeof this.tx.writeValueWithResponse === "function") {
+        preferred = "writeValueWithResponse";
+      }
       for (let offset = 0; offset < bytes.length; offset += chunkSize) {
         const slice = bytes.slice(offset, Math.min(bytes.length, offset + chunkSize));
-        if (props.writeWithoutResponse && typeof this.tx.writeValueWithoutResponse === "function") {
-          try {
-            await this.tx.writeValueWithoutResponse(slice);
-          } catch (_) {
-            await this.tx.writeValue(slice);
-          }
-        } else if (props.write && typeof this.tx.writeValueWithResponse === "function") {
-          try {
-            await this.tx.writeValueWithResponse(slice);
-          } catch (_) {
-            await this.tx.writeValue(slice);
-          }
+        if (once) {
+          await this.tx[this.workingWrite || preferred](slice);
         } else {
-          await this.tx.writeValue(slice);
+          try {
+            await this.tx[preferred](slice);
+            this.workingWrite = preferred;
+          } catch (err) {
+            if (preferred === "writeValue") throw err;
+            await this.tx.writeValue(slice);
+            this.workingWrite = "writeValue";
+          }
         }
         if (offset + chunkSize < bytes.length) await sleep(15);
       }
@@ -303,6 +342,39 @@
       this.delayMs = 10;
       this.simOverrides = {}; // يسمح بمحاكاة تغيّر الحمل أثناء السير
       this._reply = "";
+      this._prompt = true;
+      this.cleared = { "7E0": false, "7E1": false };
+      this.sent = []; // كل أمر مع عنوان الوحدة الموجّه إليها وقتها
+    }
+
+    // يحاكي أثر الخدمة 04 على ردود 7E0: قوائم فارغة وP1000 وفحوص جاهزية غير مكتملة وعدّادات مصفّرة
+    _clearedReply(c) {
+      const back = this.simOverrides.returnAfterClear;
+      const map = {
+        "0101": "410100076565",
+        "0121": "41210000",
+        "0130": "413000",
+        "0131": "41310000",
+        "03": "4300",
+        "07": back ? "4701" + back : "4700",
+        "1800FF00": back
+          ? `008\r0:58021000FF${back.slice(0, 2)}\r1:${back.slice(2)}FF0000000000`
+          : "58011000FF",
+        "020200": "4202000000",
+        "063A": "00B\r0:463A01800000\r1:00000000000000"
+      };
+      return map[c];
+    }
+
+    _clearService() {
+      const reply = this.simOverrides.clearReply || (WRITE_ALLOWED[this.curEcu] ? "44" : "7F0411");
+      if (reply === "TIMEOUT") this._prompt = false;
+      const applied =
+        this.simOverrides.clearApplied !== undefined
+          ? this.simOverrides.clearApplied
+          : /(^|\r)44/.test(reply);
+      if (applied && WRITE_ALLOWED[this.curEcu]) this.cleared[this.curEcu] = true;
+      return reply === "TIMEOUT" ? "" : reply;
     }
 
     async connect() {
@@ -323,9 +395,15 @@
       const healthy = this.profile === "healthy";
       const ov = this.simOverrides || {};
       let out = "OK";
+      this._prompt = true;
+      this.sent.push({ ecu: this.curEcu, cmd: c });
 
-      if (c === "ATZ" || c === "ATI") out = "ELM327 v1.5";
-      else if (c === "ATRV") out = "14.3V";
+      if (c === "04") out = this._clearService();
+      else if (this.cleared["7E0"] && this.curEcu === "7E0" && this._clearedReply(c)) {
+        out = this._clearedReply(c);
+      } else if (this.cleared["7E1"] && this.curEcu === "7E1" && c === "1800FF00") out = "5800";
+      else if (c === "ATZ" || c === "ATI") out = "ELM327 v1.5";
+      else if (c === "ATRV") out = ov.portV || "14.3V";
       else if (c === "ATDP") out = "AUTO, ISO 15765-4 (CAN 11/500)";
       else if (c === "ATDPN") out = "A6";
       else if (c.startsWith("ATSH")) {
@@ -355,7 +433,7 @@
         else if (c === "010C") {
           const rpm4 = typeof ov.rpm === "number" ? Math.round(ov.rpm * 4) : 0x16c4;
           out = "410C" + Math.max(0, Math.min(65535, rpm4)).toString(16).toUpperCase().padStart(4, "0");
-        } else if (c === "010D") out = "410D" + Math.max(0, Math.min(255, Math.round(this.speedKmh))).toString(16).toUpperCase().padStart(2, "0");
+        } else if (c === "010D") out = ov.speedReply || "410D" + Math.max(0, Math.min(255, Math.round(this.speedKmh))).toString(16).toUpperCase().padStart(2, "0");
         else if (c === "010E") out = "410E9C"; // 14.0 deg
         else if (c === "010F") out = "410F37"; // 15C
         else if (c === "0110") {
@@ -465,7 +543,7 @@
       const idx = this._reply.indexOf(">");
       const raw = idx >= 0 ? this._reply.slice(0, idx) : this._reply;
       this._reply = "";
-      return { prompt: true, raw };
+      return { prompt: this._prompt, raw };
     }
 
     describe() {
@@ -499,13 +577,25 @@
       this.adapterName = "";
       this.protocolName = "";
       this.portVoltage = "";
+      this.inFlight = 0;
+      this.writeKey = null; // ما دام قائماً لا يمر أي أمر إلا من writeOnce نفسها
     }
 
-    async cmd(command, timeoutMs = 6000) {
+    async cmd(command, timeoutMs = 6000, key = null) {
       const clean = checkCommand(command);
-      this.link.clearIncoming();
-      await this.link.sendAscii(clean + "\r");
-      const { prompt, raw } = await this.link.waitForPrompt(timeoutMs);
+      if (this.writeKey && key !== this.writeKey) {
+        throw new Error("القطعة محجوزة الآن لتنفيذ أمر المسح؛ أعد المحاولة بعد انتهائه.");
+      }
+      let prompt;
+      let raw;
+      this.inFlight += 1;
+      try {
+        this.link.clearIncoming();
+        await this.link.sendAscii(clean + "\r");
+        ({ prompt, raw } = await this.link.waitForPrompt(timeoutMs));
+      } finally {
+        this.inFlight -= 1;
+      }
       if (prompt) {
         this.noPrompt = 0;
       } else {
@@ -564,9 +654,9 @@
       }
     }
 
-    async _confirmed(at, optional) {
+    async _confirmed(at, optional, key = null) {
       for (let i = 0; i < 3; i++) {
-        const r = await this.cmd(at, 3000);
+        const r = await this.cmd(at, 3000, key);
         if (r.some((l) => l.toUpperCase() === "OK")) return true;
         if (optional && r.some((l) => l.includes("?"))) return false;
       }
@@ -577,34 +667,104 @@
       this.cur = null;
     }
 
-    async setEcu(addr) {
+    async setEcu(addr, key = null) {
       const target = addr.toUpperCase();
       if (!this.can11 || target === this.cur) return;
       if (!/^[0-7][0-9A-F]{2}$/.test(target)) {
         throw new Error(`عنوان وحدة غير صالح: ${target}`);
       }
       this.cur = null;
-      await this._confirmed("ATSH" + target, false);
+      await this._confirmed("ATSH" + target, false, key);
       const reply = (parseInt(target, 16) + 8).toString(16).toUpperCase().padStart(3, "0");
       if (this.craOk) {
-        const ok = await this._confirmed("ATCRA" + reply, true);
+        const ok = await this._confirmed("ATCRA" + reply, true, key);
         if (!ok) this.craOk = false;
       }
       if (this.oldFilter && !/^7E[0-7]$/.test(target)) {
-        await this.cmd("ATCF" + reply, 3000);
-        await this.cmd("ATCM7FF", 3000);
+        await this.cmd("ATCF" + reply, 3000, key);
+        await this.cmd("ATCM7FF", 3000, key);
       }
       if (this.fcOk) {
-        const fcResp = await this.cmd("ATFCSH" + target, 3000);
+        const fcResp = await this.cmd("ATFCSH" + target, 3000, key);
         if (fcResp.some((l) => l.includes("?"))) {
           this.fcOk = false;
         } else if (!this.fcSet) {
-          await this.cmd("ATFCSD300000", 3000);
-          await this.cmd("ATFCSM1", 3000);
+          await this.cmd("ATFCSD300000", 3000, key);
+          await this.cmd("ATFCSM1", 3000, key);
           this.fcSet = true;
         }
       }
       this.cur = target;
+    }
+
+    /**
+     * مسار الكتابة الوحيد في التطبيق كله: الخدمة 04 لوحدة واحدة، مرة واحدة، بلا إعادة محاولة.
+     * كل خطأ يسبق خروج الأمر يُرمى وعليه notSent = true. أما بعد خروجه فلا يُرمى شيء،
+     * بل يُرجع NO_ANSWER لأن السيارة قد تكون نفّذت الطلب وإن لم يصل ردها.
+     */
+    async writeOnce(ticket, unit, timeoutMs = 8000) {
+      if (!ticket || typeof ticket.take !== "function" || typeof ticket.assertLive !== "function") {
+        throw notSentError("لا كتابة بلا تذكرة صالحة.");
+      }
+      if (!unit || !WRITE_ALLOWED[unit.addr] || unit.request !== WRITE_ALLOWED[unit.addr]) {
+        throw notSentError("هذه الوحدة أو هذا الطلب خارج المسموح به للمسح.");
+      }
+      if (this.writeKey || this.inFlight > 0) {
+        throw notSentError("القطعة مشغولة بقراءة أخرى؛ لم يُرسل أمر المسح.");
+      }
+      if (this.noPrompt > 0) {
+        throw notSentError("آخر طلب لم تردّ عليه القطعة؛ لم يُرسل أمر المسح.");
+      }
+
+      const key = {};
+      this.writeKey = key; // الحجز قبل أول await حتى لا تغيّر قراءة أخرى عنوان الوحدة
+      let sent = false;
+      const lines = [];
+      try {
+        ticket.take(unit, this);
+        if (!this.can11 || !this.craOk) {
+          throw new Error("لا يُسمح بالمسح إلا على CAN 11-bit مع فلتر رد مؤكد لوحدة بعينها.");
+        }
+        this.forgetAddress();
+        await this.setEcu(unit.addr, key);
+        // مهلة رد أطول داخل القطعة، لأن مسح الذاكرة أبطأ من القراءة
+        await this.cmd("ATSTFF", 3000, key);
+        if (this.cur !== unit.addr || !this.craOk || this.noPrompt > 0) {
+          throw new Error("لم يتأكد توجيه القطعة إلى الوحدة المطلوبة وحدها.");
+        }
+        ticket.assertLive(this); // قد يكون الوضع أُقفل أثناء التوجيه
+
+        this.link.clearIncoming();
+        const deadline = Date.now() + timeoutMs;
+        sent = true;
+        await this.link.sendAscii("04\r", { once: true });
+        for (;;) {
+          const { prompt, raw } = await this.link.waitForPrompt(Math.max(1, deadline - Date.now()));
+          const got = raw.split(/[\r\n]+/).map((x) => x.trim()).filter((x) => x && x !== "04");
+          lines.push(...got);
+          const { final, pending } = parseClearReply(lines);
+          if (final || !pending || !prompt || got.length === 0 || Date.now() >= deadline) break;
+        }
+      } catch (err) {
+        if (!sent) throw notSentError(err && err.message ? err.message : String(err));
+        lines.push(`[${err && err.message ? err.message : err}]`);
+      } finally {
+        try {
+          await this.cmd("ATST32", 3000, key); // المهلة الافتراضية للقطعة
+        } catch (_) {}
+        this.writeKey = null;
+        this.forgetAddress();
+      }
+
+      const { final, pending } = parseClearReply(lines);
+      const raw = lines.join(" / ");
+      this.log(`> 04 [${unit.addr}] => ${raw || "(فارغ)"}`);
+      return {
+        outcome: final ? final.outcome : "NO_ANSWER",
+        nrc: final ? final.nrc : null,
+        pending: pending && !final,
+        raw
+      };
     }
 
     static answers(bytes, req) {
@@ -1812,6 +1972,11 @@
     // 11. فحص الفجوات والبيانات غير المقروءة
     let clearedRecently = false;
     let lightWithoutCode = false;
+    // قائمة لم تُقرأ أو خلت من أي مراقب لا تُعدّ مكتملة
+    const pendingMonitors =
+      readiness && readiness.monitors.length > 0
+        ? readiness.monitors.filter((m) => !m.done).map((m) => m.name)
+        : null;
     if (readiness) {
       const notDone = readiness.monitors.filter((m) => !m.done).length;
       clearedRecently = notDone >= 4 && readiness.count === 0 && distinct.size === 0;
@@ -1877,11 +2042,32 @@
       worstLevel,
       incomplete,
       clearedRecently,
+      pendingMonitors,
       distinctCodes: Array.from(distinct)
     };
   }
 
+  /**
+   * حكم البطاقة الرئيسية. لا تخضرّ البطاقة ما دام للسيارة تحذير محفوظ لم يؤكَّد إصلاحه،
+   * أو كانت مراقبات الجاهزية ناقصة أو غير مقروءة.
+   */
   function buildHomeVerdict(known, analysis, savedWarnings) {
+    const verdict = computeHomeVerdict(known, analysis, savedWarnings);
+    if (verdict.tone !== "ok") return verdict;
+    if (savedWarnings && savedWarnings.length > 0) return computeHomeVerdict(false, null, savedWarnings);
+    const pendingMonitors = analysis.pendingMonitors;
+    if (pendingMonitors && pendingMonitors.length === 0) return verdict;
+    return {
+      tone: "warn",
+      tag: "الفحوص الذاتية غير مكتملة",
+      head: "لا توجد أعطال مخزنة، لكن السيارة لم تُتمّ فحص نفسها بعد",
+      body: pendingMonitors
+        ? `لم يكتمل: ${pendingMonitors.join("، ")}. قد يعود عطل قديم للظهور بعد اكتمال دورات القيادة، فلا تعدّ السيارة سليمة قبلها.`
+        : "حالة مراقبات الجاهزية غير مقروءة، فلا تُعدّ السيارة سليمة قبل قراءتها."
+    };
+  }
+
+  function computeHomeVerdict(known, analysis, savedWarnings) {
     // حتى قبل الاتصال، إن كان للسيارة تحذير خطير محفوظ نُظهره فوراً في البطاقة الرئيسية!
     if (!known) {
       if (savedWarnings && savedWarnings.length > 0) {
@@ -1958,7 +2144,11 @@
     lines.push(`=== تقرير فحص فورد إسكيب الهجينة (2007) للميكانيكي [إصدار v${scanResult.version || APP_VERSION}] ===`);
     lines.push(`التاريخ: ${scanResult.timestamp}`);
     lines.push(`تعريف المركبة: ${scanResult.car.summary} (${scanResult.car.maskedVin || "الشاصي محجوب"})`);
-    lines.push("ملاحظة: التطبيق في وضع القراءة فقط ولم يمسح أي كود.");
+    lines.push(
+      scanResult.clearNote
+        ? `ملاحظة: ${scanResult.clearNote}`
+        : "ملاحظة: هذا الفحص قراءة فقط ولم يمسح أي كود."
+    );
 
     if (scanResult.unread && scanResult.unread.length > 0) {
       lines.push(`غير مقروء (الأعطال مجهولة): ${scanResult.unread.join("، ")}`);
@@ -2149,6 +2339,7 @@
     APP_VERSION,
     KNOWN_ECUS,
     checkCommand,
+    parseClearReply,
     WebBleLink,
     SimEscape2007Link,
     Elm327Session,
@@ -2158,6 +2349,7 @@
     presentNowStatus,
     statusByteArabic,
     readCarIdentity,
+    readUnitCodes,
     readAllFaultCodes,
     readHybridAndEngine,
     readReadiness,

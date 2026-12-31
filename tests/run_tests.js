@@ -9,6 +9,7 @@ const Engine = require("../src/diag-engine.js");
 const Sensors = require("../src/sensors.js");
 const Trips = require("../src/trip-recorder.js");
 const Costs = require("../src/costs.js");
+const { runMechanicTests } = require("./mechanic_tests.js");
 
 function assertThrows(fn, msg) {
   let threw = false;
@@ -402,6 +403,9 @@ async function main() {
   ok(fP0AA7 && fP0AA7.why.includes("العطل حاضر في هذه اللحظة"), "بقاء P0AA7-60 حاضراً في هذه اللحظة");
   ok(fP1A10 && !fP1A10.why.includes("العطل حاضر في هذه اللحظة"), "عدم الادعاء بأن P1A10-FF حاضر اللحظة والبطارية تعمل");
 
+  // وضع الميكانيكي المقفل وسجل التدقيق (v0.6)
+  await runMechanicTests(ok);
+
   // 9. فحص خلو جميع ملفات المشروع من الرموز التعبيرية (الإيموجي) ومن رقم الشاصي الخاص
   const rootDir = path.resolve(__dirname, "..");
   const filesToCheck = [
@@ -415,7 +419,9 @@ async function main() {
     "src/sensors.js",
     "src/trip-recorder.js",
     "src/costs.js",
-    "tests/run_tests.js"
+    "src/mechanic-mode.js",
+    "tests/run_tests.js",
+    "tests/mechanic_tests.js"
   ];
   const emojiRe = /\p{Extended_Pictographic}/u;
   const privateSuffix = "KB70" + "716";
@@ -425,6 +431,18 @@ async function main() {
     ok(!content.includes(privateSuffix), `الملف ${rel} يجب ألا يحتوي على رقم الشاصي الخاص`);
   }
 
+  // 10. تطابق معرّفات DOM وكسر الكاش مع رقم الإصدار
+  const html = fs.readFileSync(path.join(rootDir, "index.html"), "utf8");
+  const appSrc = fs.readFileSync(path.join(rootDir, "app.js"), "utf8");
+  const htmlIds = [...html.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]);
+  ok(new Set(htmlIds).size === htmlIds.length, "لا يتكرر أي معرّف في index.html");
+  const usedIds = new Set([...appSrc.matchAll(/\bel\("([^"]+)"\)/g)].map((m) => m[1]));
+  const missingIds = [...usedIds].filter((id) => !htmlIds.includes(id));
+  ok(missingIds.length === 0, `معرّفات يستعملها app.js وليست في index.html: ${missingIds.join(", ")}`);
+  const versions = [...html.matchAll(/\.(?:css|js)\?v=([\d.]+)"/g)].map((m) => m[1]);
+  ok(versions.length === 8 && versions.every((v) => v === Engine.APP_VERSION), "كسر الكاش في كل ملف يطابق APP_VERSION");
+
+  console.log(`DOM IDs: ${htmlIds.length}`);
   console.log(`ALL ${checks} CHECKS PASSED (0 failed)`);
 }
 

@@ -1,7 +1,7 @@
 "use strict";
 
 /**
- * واجهة تطبيق كراجي — فورد إسكيب الهجينة (2005-2008) — الإصدار v0.5.0
+ * واجهة تطبيق كراجي — فورد إسكيب الهجينة (2005-2008) — الإصدار v0.6.0
  * تدير الاتصال المستمر بقطعة KONNWEI KW906، الفحص الشامل، تسجيل الرحلات والتشخيص الحركي أثناء السير،
  * الحساسات الحية، سجل المصاريف والوقود وتذكير الزيت بالدينار الأردني، وحفظ التحذيرات الخطيرة لكل سيارة.
  */
@@ -12,6 +12,7 @@
   const Sensors = window.FordSensors;
   const Trips = window.FordTripRecorder;
   const Costs = window.FordCosts;
+  const Mechanic = window.FordMechanicMode;
 
   const STORAGE_KEY = "karaji_escape_v1";
   const TRIPS_KEY = "karaji_escape_trips_v1";
@@ -48,8 +49,15 @@
     },
     pendingFuelDeleteId: null,
     lastUndoToken: null,
-    pendingCostsImport: null
+    pendingCostsImport: null,
+    sensorsLoop: null, // وعد حلقة الحساسات الحية ما دامت تقرأ
+    mechPlan: null
   };
+
+  const mech = Mechanic.createMechanicMode({
+    storage: window.localStorage,
+    onChange: () => renderMechanicMode()
+  });
 
   function loadSavedTrips() {
     try {
@@ -280,14 +288,14 @@
         }
       }
     }
-    saveStore();
+    return saveStore();
   }
 
-  function saveScanToLocalHistory(scan, isFullRead) {
+  function saveScanToLocalHistory(scan, isFullRead, typeLabel) {
     const entry = {
       id: "scan_" + Date.now(),
       timestamp: scan.timestamp,
-      type: isFullRead ? "قراءة كاملة" : "فحص شامل",
+      type: typeLabel || (isFullRead ? "قراءة كاملة" : "فحص شامل"),
       carSummary: scan.car.summary,
       maskedVin: scan.car.maskedVin,
       verdictTag: scan.verdict.tag,
@@ -342,7 +350,7 @@
       topBar.classList.remove("hidden");
     } else {
       topTxt.textContent =
-        "تنبيه سلامة: التطبيق للقراءة فقط. للفحص أثناء القيادة ابدأ «تسجيل رحلة» قبل التحرك وضع الهاتف جانباً دون الانشغال بالشاشة.";
+        "تنبيه سلامة: التطبيق للقراءة فقط ما دام وضع الميكانيكي مقفلاً. للفحص أثناء القيادة ابدأ «تسجيل رحلة» قبل التحرك وضع الهاتف جانباً دون الانشغال بالشاشة.";
       topBar.classList.remove("hidden");
     }
 
@@ -841,9 +849,17 @@
 
   // ---- إجراءات الاتصال والفحص ----
 
+  function onLinkLost() {
+    mech.lock("أُقفل وضع الميكانيكي لانقطاع البلوتوث.");
+    stopSensorsLive("انقطع اتصال البلوتوث مع القطعة.");
+    appState.connected = false;
+    renderConnectionState();
+  }
+
   async function startSession(linkInstance, autoRunScan = true) {
     if (appState.busy) return;
     appState.busy = true;
+    mech.lock("أُقفل وضع الميكانيكي لبدء اتصال جديد.");
     await acquireWakeLock();
 
     try {
@@ -891,6 +907,32 @@
     }
   }
 
+  // يحفظ تحذيرات الفحص الخطيرة ثم يعرضه مع كل تحذير محفوظ للسيارة. تُرجع false إن فشل الحفظ.
+  function applyScan(scan) {
+    appState.activeCarKey = scan.car.carKey;
+    appState.store.activeCarKey = scan.car.carKey;
+    const rec = currentCarRecord();
+    rec.maskedVin = scan.car.maskedVin; // لربط السيارة بسجل التدقيق قبل أي فحص في الجلسة التالية
+    const saved = recordSeriousWarningsFromScan(scan);
+    scan.analysis = Engine.analyzeFindings(
+      scan.codesResult.entries,
+      scan.live,
+      scan.unread,
+      rec.driverFlags,
+      rec.savedWarnings,
+      scan.readiness
+    );
+    scan.verdict = Engine.buildHomeVerdict(true, scan.analysis, rec.savedWarnings);
+    scan.clearNote = mech.lastClearNote(scan.car.maskedVin);
+    scan.mechanicReport = Engine.buildMechanicReportText(scan);
+    appState.lastScan = scan;
+
+    renderDriverFlags();
+    renderPersistentWarningsAndHomeVerdict();
+    renderScanResults(scan);
+    return saved;
+  }
+
   async function executeScan(isFullRead) {
     if (appState.busy) return;
     if (!appState.connected || !appState.elm) {
@@ -910,31 +952,9 @@
         onStep: (stepMsg) => setProgress(stepMsg)
       });
 
-      appState.activeCarKey = scan.car.carKey;
-      appState.store.activeCarKey = scan.car.carKey;
-      recordSeriousWarningsFromScan(scan);
-
-      // إعادة حساب الحكم مع أي تحذيرات محفوظة للسيارة
-      const updatedRec = currentCarRecord();
-      scan.analysis = Engine.analyzeFindings(
-        scan.codesResult.entries,
-        scan.live,
-        scan.unread,
-        updatedRec.driverFlags,
-        updatedRec.savedWarnings,
-        scan.readiness
-      );
-      scan.verdict = Engine.buildHomeVerdict(true, scan.analysis, updatedRec.savedWarnings);
-      scan.mechanicReport = Engine.buildMechanicReportText(scan);
-
-      appState.lastScan = scan;
-
       // حفظ النتيجة فوراً على الهاتف قبل أي مشاركة (القاعدة 6 من الدليل)
+      applyScan(scan);
       saveScanToLocalHistory(scan, isFullRead);
-
-      renderDriverFlags();
-      renderPersistentWarningsAndHomeVerdict();
-      renderScanResults(scan);
 
       if (isFullRead) {
         switchMainTab("check");
@@ -977,6 +997,7 @@
   }
 
   async function disconnectSession() {
+    mech.lock("أُقفل وضع الميكانيكي لقطع الاتصال.");
     stopSensorsLive();
     if (appState.link) {
       appState.link.close();
@@ -1153,7 +1174,7 @@
       stopSensorsLive("تم إيقاف التحديث الحي.");
       return;
     }
-    if (appState.busy || appState.activeTripSession) return;
+    if (appState.busy || appState.activeTripSession || appState.sensorsLoop) return;
     if (!appState.connected || !appState.elm) {
       alert("اتصل بقطعة KONNWEI أولاً (أو شغّل المحاكي).");
       return;
@@ -1165,6 +1186,17 @@
     await acquireWakeLock();
     setSensorsLiveUi(true, "تحديث حي نشط", "ok");
 
+    let loopDone;
+    appState.sensorsLoop = new Promise((r) => (loopDone = r));
+    try {
+      await runSensorsLoop();
+    } finally {
+      appState.sensorsLoop = null;
+      loopDone();
+    }
+  }
+
+  async function runSensorsLoop() {
     while (appState.liveSensorsActive && appState.connected && appState.elm) {
       // إيقاف تلقائي بعد 15 دقيقة لحماية بطارية 12V
       if (Date.now() - appState.liveSensorsStartedAt > 15 * 60 * 1000) {
@@ -1368,22 +1400,14 @@
 
     // أزرار الاتصال
     el("btn-connect-konnwei").addEventListener("click", () => {
-      const link = new Engine.WebBleLink(appendBleLog, () => {
-        stopSensorsLive("انقطع اتصال البلوتوث مع القطعة.");
-        appState.connected = false;
-        renderConnectionState();
-      });
+      const link = new Engine.WebBleLink(appendBleLog, onLinkLost);
       const origConnect = link.connect.bind(link);
       link.connect = () => origConnect("konnwei");
       startSession(link, true);
     });
 
     el("btn-connect-all").addEventListener("click", () => {
-      const link = new Engine.WebBleLink(appendBleLog, () => {
-        stopSensorsLive("انقطع اتصال البلوتوث مع القطعة.");
-        appState.connected = false;
-        renderConnectionState();
-      });
+      const link = new Engine.WebBleLink(appendBleLog, onLinkLost);
       const origConnect = link.connect.bind(link);
       link.connect = () => origConnect("all");
       startSession(link, true);
@@ -1466,8 +1490,10 @@
 
     // تأكيد إصلاح التحذيرات الخطيرة المحفوظة
     el("btn-mark-repaired").addEventListener("click", () => {
+      const clearNote = mech.lastClearNote(currentCarRecord().maskedVin);
       const ok = confirm(
-        "هل تم إصلاح عطل الهايبرد فعلياً في كراج مختص؟\nتنبيه: مسح الأكواد وحده دون إصلاح لا يزيل الخطر. اضغط موافق فقط إن أُصلحت السيارة فعلاً."
+        "هل تم إصلاح عطل الهايبرد فعلياً في كراج مختص؟\nتنبيه: مسح الأكواد وحده دون إصلاح لا يزيل الخطر. اضغط موافق فقط إن أُصلحت السيارة فعلاً." +
+          (clearNote ? `\n\nفي سجل التدقيق: ${clearNote}` : "")
       );
       if (!ok) return;
       const rec = currentCarRecord();
@@ -2641,6 +2667,268 @@
     });
 
     bindTripEvents();
+    bindMechanicEvents();
+  }
+
+  // ==================== وضع الميكانيكي المقفل وسجل التدقيق (v0.6) ====================
+
+  let mechTimer = null;
+
+  function mechToast(msg) {
+    el("mech-toast").textContent = msg || "";
+  }
+
+  // واصلة غير قاطعة حتى لا ينكسر الكود وحالته (P0AA7-60) على سطرين
+  const keepCodes = (text) => text.replace(/([PCBU][0-9A-F]{4})-([0-9A-F]{2})/g, "$1\u2011$2");
+
+  function addLine(box, text, className = "finding-line") {
+    const p = document.createElement("p");
+    p.className = className;
+    p.textContent = keepCodes(text);
+    box.appendChild(p);
+  }
+
+  function renderMechanicCountdown() {
+    const ms = mech.remainingMs(); // تُقفل الوضع بنفسها إن انتهت المدة
+    if (ms <= 0) return;
+    const sec = Math.ceil(ms / 1000);
+    const clock = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
+    el("mechanic-bar-text").textContent = `وضع الميكانيكي مفتوح — يُقفل بعد ${clock}`;
+  }
+
+  function dropMechPlan() {
+    appState.mechPlan = null;
+    el("mech-plan-box").classList.add("hidden");
+    el("mech-clear-word").value = "";
+  }
+
+  function renderMechanicMode() {
+    const open = mech.isOpen();
+    el("mechanic-bar").classList.toggle("hidden", !open);
+    el("mech-locked").classList.toggle("hidden", open);
+    el("mech-open").classList.toggle("hidden", !open);
+    const badge = el("mech-status-badge");
+    badge.className = open ? "status-badge danger" : "status-badge";
+    badge.textContent = open ? "مفتوح" : "مقفل";
+
+    const pin = mech.hasPin();
+    el("mech-unlock-pin-wrap").classList.toggle("hidden", !pin);
+    el("btn-mech-pin-remove").classList.toggle("hidden", !pin);
+    el("mech-pin-state").textContent = pin ? "الرمز مفعّل." : "لا يوجد رمز.";
+
+    const tcm = mech.isTransaxleEnabled();
+    el("chk-mech-tcm").disabled = !tcm;
+    if (!tcm) el("chk-mech-tcm").checked = false;
+    el("mech-tcm-row").classList.toggle("hidden", tcm);
+
+    clearInterval(mechTimer);
+    mechTimer = null;
+    if (open) {
+      renderMechanicCountdown();
+      mechTimer = setInterval(renderMechanicCountdown, 1000);
+    } else {
+      dropMechPlan();
+      el("mech-unlock-word").value = "";
+      el("mech-unlock-pin").value = "";
+      el("mech-tcm-word").value = "";
+      if (mech.lockReason()) mechToast(mech.lockReason());
+    }
+  }
+
+  function renderMechPlan(plan) {
+    const body = el("mech-plan-body");
+    body.innerHTML = "";
+    for (const u of plan.units) {
+      addLine(body, `سيُمسح من ${u.unit.name} [${u.unit.addr}]: ${u.display.join("، ")}`, "mech-plan-codes");
+    }
+    for (const s of plan.skipped) addLine(body, `لن يُمسح ${s.unit.name} [${s.unit.addr}]: ${s.reason}`);
+    const ul = document.createElement("ul");
+    ul.className = "note-list";
+    for (const w of plan.warnings) {
+      const li = document.createElement("li");
+      li.className = "note-item-warn";
+      li.textContent = keepCodes(w);
+      ul.appendChild(li);
+    }
+    body.appendChild(ul);
+    const hasWork = plan.units.length > 0;
+    if (!hasWork) addLine(body, "لا يوجد ما يُمسح، ولم يُرسل أي أمر مسح.");
+    el("mech-confirm-row").classList.toggle("hidden", !hasWork);
+    el("mech-clear-word").value = "";
+    el("mech-plan-box").classList.remove("hidden");
+  }
+
+  function renderMechResult(out) {
+    const body = el("mech-result-body");
+    body.innerHTML = "";
+    const list = (codes) => (codes === null ? "غير مقروء" : codes.length ? codes.join("، ") : "لا يوجد");
+    const labels = {
+      ACCEPTED: "قُبل المسح",
+      REFUSED: "رُفض المسح",
+      NO_ANSWER: "لا رد — النتيجة مجهولة",
+      NOT_SENT: "لم يُرسل"
+    };
+    for (const r of out.results) {
+      const div = document.createElement("div");
+      div.className = r.outcome === "ACCEPTED" ? "finding-item" : "finding-item lvl-2";
+      addLine(div, `${r.unit.name} [${r.unit.addr}]: ${labels[r.outcome]}`, "finding-title");
+      addLine(div, r.message);
+      addLine(div, `قبل المسح: ${list(r.before)}`);
+      if (r.outcome !== "NOT_SENT") {
+        addLine(div, `زال بعد إعادة القراءة: ${list(r.cleared)}`);
+        addLine(div, `بقي أو عاد فوراً: ${list(r.remaining)}`);
+        if (r.appeared && r.appeared.length) addLine(div, `ظهر جديداً: ${list(r.appeared)}`);
+      }
+      body.appendChild(div);
+    }
+    if (out.anySent) {
+      addLine(body, `أكواد بطارية الهايبرد (745) بعد المسح: ${list(out.battery)}. لا يمسحها هذا التطبيق.`);
+      addLine(body, "التحذيرات المحفوظة باقية، ولا تزول إلا بزر «تم إصلاحها في الكراج» بعد إصلاح فعلي.");
+    }
+    if (!out.auditOk) {
+      addLine(body, "تنبيه: تعذر حفظ بعض السطور في سجل التدقيق لامتلاء التخزين. انسخ هذه النتيجة الآن.", "error-line");
+    }
+    el("mech-result-box").classList.remove("hidden");
+  }
+
+  function renderMechRecords() {
+    el("mech-audit-view").textContent = mech.audit.exportText();
+    const box = el("mech-snapshots-list");
+    box.innerHTML = "";
+    const keys = mech.snapshotKeys();
+    if (keys.length === 0) addLine(box, "لا توجد لقطات محفوظة بعد.", "muted-note");
+    for (const key of keys) {
+      const row = document.createElement("div");
+      row.className = "saved-scan-row";
+      const stamp = key.slice(Mechanic.SNAPSHOT_PREFIX.length);
+      addLine(row, `لقطة ${stamp.slice(0, 10)} ${stamp.slice(11, 19).replace(/-/g, ":")} UTC`);
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-secondary btn-sm";
+      btn.textContent = "تصدير";
+      btn.addEventListener("click", () =>
+        downloadTextFile(mech.readSnapshot(key) || "", `escape2007-before_clear_${stamp}.txt`)
+      );
+      row.appendChild(btn);
+      box.appendChild(row);
+    }
+  }
+
+  // غلاف موحّد: يحجز القطعة ويوقف الحساسات وينتظر آخر قراءة لها قبل أي خطوة
+  async function runMechanicStep(work) {
+    if (appState.busy) {
+      mechToast("انتظر انتهاء العملية الجارية ثم أعد المحاولة.");
+      return;
+    }
+    if (!appState.connected || !appState.elm) {
+      mechToast("اتصل بقطعة KONNWEI أولاً (أو شغّل المحاكي).");
+      return;
+    }
+    appState.busy = true;
+    el("btn-mech-prepare").disabled = true;
+    el("btn-mech-execute").disabled = true;
+    mechToast("");
+    try {
+      stopSensorsLive();
+      if (appState.sensorsLoop) await appState.sensorsLoop;
+      await acquireWakeLock();
+      const rec = currentCarRecord();
+      await work({
+        isTripActive: () => Boolean(appState.activeTripSession),
+        scanOptions: { driverFlags: rec.driverFlags, savedWarnings: rec.savedWarnings },
+        onStep: setProgress
+      });
+    } catch (err) {
+      const msg = err && err.message ? err.message : String(err);
+      appendBleLog(`[وضع الميكانيكي] ${msg}`);
+      mechToast(msg);
+    } finally {
+      appState.busy = false;
+      el("btn-mech-prepare").disabled = false;
+      el("btn-mech-execute").disabled = false;
+      setProgress("");
+      renderMechRecords();
+    }
+  }
+
+  function prepareMechanicClear() {
+    const units = [];
+    if (el("chk-mech-engine").checked) units.push("ENGINE");
+    if (el("chk-mech-tcm").checked) units.push("TRANSAXLE");
+    dropMechPlan();
+    el("mech-result-box").classList.add("hidden");
+    return runMechanicStep(async (opts) => {
+      const plan = await mech.prepareClearPlan(
+        appState.elm,
+        Object.assign(opts, { units, persistWarnings: applyScan })
+      );
+      appState.mechPlan = plan;
+      renderMechPlan(plan);
+      mechToast("حُفظت اللقطة على الهاتف. راجع الخطة قبل التأكيد.");
+    });
+  }
+
+  function executeMechanicClear() {
+    return runMechanicStep(async (opts) => {
+      const ticket = mech.confirmClearTicket(appState.mechPlan, el("mech-clear-word").value);
+      dropMechPlan();
+      const out = await mech.executeClearTicket(appState.elm, ticket, opts);
+      if (out.afterScan) {
+        applyScan(out.afterScan);
+        saveScanToLocalHistory(out.afterScan, true, "فحص بعد المسح");
+      }
+      renderMechResult(out);
+    });
+  }
+
+  function bindMechanicEvents() {
+    // أخطاء الإدخال تظهر في سطر البطاقة نفسه
+    const guarded = (fn) => () => {
+      try {
+        mechToast("");
+        fn();
+      } catch (err) {
+        mechToast(err.message || String(err));
+      }
+    };
+    el("btn-mech-unlock").addEventListener(
+      "click",
+      guarded(() => mech.unlock(el("mech-unlock-word").value, el("mech-unlock-pin").value))
+    );
+    el("btn-mechanic-lock").addEventListener("click", () => mech.lock());
+    el("btn-mech-tcm").addEventListener(
+      "click",
+      guarded(() => {
+        mech.enableTransaxle(el("mech-tcm-word").value);
+        el("chk-mech-tcm").checked = true;
+      })
+    );
+    el("btn-mech-prepare").addEventListener("click", prepareMechanicClear);
+    el("btn-mech-execute").addEventListener("click", executeMechanicClear);
+    el("btn-mech-cancel").addEventListener("click", dropMechPlan);
+
+    el("btn-mech-pin-save").addEventListener(
+      "click",
+      guarded(() => {
+        mech.setPin(el("mech-pin-new").value);
+        el("mech-pin-new").value = "";
+        renderMechanicMode();
+        mechToast("حُفظ الرمز.");
+      })
+    );
+    el("btn-mech-pin-remove").addEventListener("click", () => {
+      mech.removePin();
+      renderMechanicMode();
+      mechToast("أُزيل الرمز.");
+    });
+
+    el("btn-mech-audit-copy").addEventListener("click", () =>
+      copyTextWithToast(mech.audit.exportText(), "mech-audit-toast", "تم نسخ سجل التدقيق.")
+    );
+    el("btn-mech-audit-download").addEventListener("click", () =>
+      downloadTextFile(mech.audit.exportText(), `escape2007-audit_log-${new Date().toISOString().slice(0, 10)}.txt`)
+    );
+    window.addEventListener("pagehide", () => mech.lock("أُقفل وضع الميكانيكي لإغلاق الصفحة."));
   }
 
   // ==================== قسم تسجيل الرحلات والفحص أثناء السير (v0.5) ====================
@@ -2651,11 +2939,7 @@
   }
 
   function createKonnweiLink() {
-    const link = new Engine.WebBleLink(appendBleLog, () => {
-      stopSensorsLive("انقطع اتصال البلوتوث مع القطعة.");
-      appState.connected = false;
-      renderConnectionState();
-    });
+    const link = new Engine.WebBleLink(appendBleLog, onLinkLost);
     const origConnect = link.connect.bind(link);
     link.connect = () => origConnect("konnwei");
     return link;
@@ -3051,5 +3335,7 @@
     renderSavedScansList();
     renderSavedTripsList();
     renderCostsAll();
+    renderMechanicMode();
+    renderMechRecords();
   });
 })();
