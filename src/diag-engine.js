@@ -12,7 +12,7 @@
     root.FordDtcDb ||
     (typeof require === "function" ? require("./dtc-db.js") : null);
 
-  const APP_VERSION = "0.6.0";
+  const APP_VERSION = "0.6.1";
 
   // ---- 1. حارس القراءة فقط (Read-Only Guard) ----
 
@@ -455,11 +455,11 @@
         else if (c === "0146") out = "414636"; // 14C ambient
         else if (c === "03") {
           // في الفحص الحقيقي: 7E0 أرجعت P0A1F و P0457
-          out = healthy ? "4300" : "43020A1F0457";
+          out = healthy ? "4300" : ov.reply03 || "43020A1F0457";
         } else if (c === "07") {
           out = healthy ? "4700" : "47010457";
         } else if (c === "0A") {
-          out = "7F0A11";
+          out = ov.reply0A || "7F0A11";
         } else if (c === "1800FF00") {
           // قائمة فورد الخاصة على 7E0: P0A1F, P1A0F, P1A10, B1600, P0457, P1000
           out = healthy
@@ -473,6 +473,10 @@
           out = "420C0012C0"; // 1200 rpm
         } else if (c === "020D00") {
           out = "420D0017"; // 23 km/h
+        } else if (c === "020400") {
+          out = "42040080"; // 50.2%
+        } else if (c === "020700") {
+          out = "4207008E"; // +10.9%
         } else if (c === "0600") {
           out = "4600C0000001";
         } else if (c === "0620") {
@@ -2042,6 +2046,7 @@
       worstLevel,
       incomplete,
       clearedRecently,
+      brakesUnread: Boolean(unread && unread.some((u) => u.startsWith("760"))),
       pendingMonitors,
       distinctCodes: Array.from(distinct)
     };
@@ -2053,6 +2058,9 @@
    */
   function buildHomeVerdict(known, analysis, savedWarnings) {
     const verdict = computeHomeVerdict(known, analysis, savedWarnings);
+    if (known && analysis.brakesUnread && analysis.worstLevel < 4) {
+      verdict.body += " لم تُفحص الفرامل: كمبيوترها لم يردّ.";
+    }
     if (verdict.tone !== "ok") return verdict;
     if (savedWarnings && savedWarnings.length > 0) return computeHomeVerdict(false, null, savedWarnings);
     const pendingMonitors = analysis.pendingMonitors;
@@ -2338,6 +2346,8 @@
   const api = {
     APP_VERSION,
     KNOWN_ECUS,
+    HV_DANGER_CODES,
+    explainDtc: (code) => DtcDb.lookupDtc(code).explain,
     checkCommand,
     parseClearReply,
     WebBleLink,

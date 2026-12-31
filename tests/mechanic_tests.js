@@ -369,6 +369,106 @@ async function runMechanicTests(ok) {
     ok(note.includes("7E0") && note.includes("لم يُعرف مصيره"), "سجل التدقيق يذكّر بأمر المسح");
   }
 
+  // م. مقابلة الأصل: WriteGate.java وAuditLog.java وMechTest.java
+  {
+    // كود في القائمة الدائمة وحدها: لا يُعرض للمسح، ولا يُعدّ كوداً جديداً ولا عائداً
+    const t = await setup({ overrides: { reply0A: "4A010420" } });
+    const { plan, ticket } = await t.ready();
+    ok(!plan.units[0].codes.includes("P0420"), "الكود الدائم وحده لا يدخل قائمة المسح");
+    const out = await t.mech.executeClearTicket(t.elm, ticket, t.opts);
+    ok(out.results[0].outcome === "ACCEPTED" && out.results[0].remaining.length === 0, "الكود الدائم لا يُحسب عائداً");
+  }
+  {
+    // سيارة لا تعطي شاصياً ولا يردّ كمبيوتر قيرها
+    const t = await setup();
+    const orig = t.link.sendAscii.bind(t.link);
+    t.link.sendAscii = async (str, o) => {
+      await orig(str, o);
+      if (/^(0902|224983)/.test(str)) t.link._reply = "NO DATA\r>";
+    };
+    const err = await rejects(t.mech.prepareClearPlan(t.elm, t.opts));
+    ok(err && err.message.includes("لم يتأكد") && t.saved.length === 0, "سيارة غير معروفة: لا مسح");
+  }
+  {
+    const t = await setup();
+    const plan = await t.mech.prepareClearPlan(t.elm, t.opts);
+    ok(plan.warnings[0].startsWith("خطر: ") && plan.warnings[0].includes("P0A1F"), "أكواد «لا تقُد» تتصدر التحذيرات بأسمائها");
+    ok(plan.warnings.some((w) => w.includes("READY") && w.includes("مرة واحدة")), "إرشاد الحالة الأخرى عند الرفض");
+    const snap = t.mech.readSnapshot(plan.snapshotKey);
+    ok(snap.includes("CODE|7E0|P0457|") && snap.includes("020700: 8E"), "اللقطة تحفظ سطور CODE واللقطة المجمدة كاملة");
+  }
+  {
+    // لا شيء يُمسح: لا تذكرة، وسطر BLOCKED
+    const t = await setup();
+    t.mech.enableTransaxle("TCM");
+    const plan = await t.mech.prepareClearPlan(t.elm, Object.assign({}, t.opts, { units: ["TRANSAXLE"] }));
+    ok(plan.units.length === 0 && t.events() === "SNAPSHOT,BLOCKED", "لا شيء يُمسح يُسجَّل BLOCKED");
+    ok(await rejects(async () => t.mech.confirmClearTicket(plan, "CLEAR")), "الخطة الفارغة لا تعطي تذكرة");
+  }
+  {
+    const { r } = await outcome({ clearReply: "410D00\r44" }, "ACCEPTED", "رد متأخر لطلب سابق لا يفسد القبول");
+    ok(r.remaining.length === 0, "زالت الأكواد بعد الرد المتأخر");
+  }
+  await outcome({ clearReply: "7F0122" }, "NO_ANSWER", "رفض يخص خدمة أخرى ليس رفضاً للمسح");
+  {
+    // إعادة قراءة ناقصة: قائمة فورد لم تُقرأ
+    const t = await setup({ overrides: { clearApplied: false } });
+    const { ticket } = await t.ready();
+    const orig = t.link.sendAscii.bind(t.link);
+    t.link.sendAscii = async (str, o) => {
+      await orig(str, o);
+      if (t.writes().length > 0 && /^1800FF00/.test(str)) t.link._reply = "NO DATA\r>";
+    };
+    const r = (await t.mech.executeClearTicket(t.elm, ticket, t.opts)).results[0];
+    ok(r.cleared === null && r.remaining.includes("P0457"), "القراءة الناقصة تُثبت ما بقي ولا تدّعي زوال غيره");
+  }
+  {
+    // آخر مسح في السجل: الرفض اللاحق لا يحجبه، وأول إصدار (RECHECK بعد RESULT) يُقرأ كذلك
+    const s = new FakeStorage();
+    const line = (time, event, unit, reply, note = "-") =>
+      `${time} | 0.6.0 | 1FMYU49H07K****** | ${event} | ${unit} | 04 | ${reply} | - | - | ${note}`;
+    const note = (...lines) => {
+      s.setItem(Mechanic.AUDIT_KEY, lines.join("\n"));
+      return Mechanic.createMechanicMode({ storage: s }).lastClearNote("1FMYU49H07K******");
+    };
+    const accepted = [
+      line("2026-12-31T10:00:00.000Z", "INTENT", "7E0", "-"),
+      line("2026-12-31T10:00:01.000Z", "RESULT", "7E0", "ACCEPTED 44"),
+      line("2026-12-31T10:00:02.000Z", "INTENT", "7E1", "-"),
+      line("2026-12-31T10:00:03.000Z", "RESULT", "7E1", "ACCEPTED 44")
+    ];
+    const refused = [
+      line("2026-12-31T12:00:00.000Z", "INTENT", "7E0", "-"),
+      line("2026-12-31T12:00:01.000Z", "RESULT", "7E0", "REFUSED 7F0422")
+    ];
+    const both = note(...accepted, ...refused);
+    ok(both.includes("10:00") && both.includes("7E0، 7E1"), "رفض لاحق لا يحجب مسحاً سابقاً، وتُجمع وحدات الجلسة");
+    ok(note(...refused) === "", "الرفض وحده ليس مسحاً");
+    ok(note(refused[0]).includes("لم يُعرف مصيره"), "إغلاق الصفحة أثناء الإرسال: مسح مجهول المصير");
+    ok(note(refused[0], line("2026-12-31T12:00:01.000Z", "BLOCKED", "7E0", "-")) === "", "ما مُنع قبل الإرسال ليس مسحاً");
+  }
+  {
+    // طلبات عشوائية: لا يمر من حارس القراءة إلا خدمات القراءة
+    const readServices = [1, 2, 3, 6, 7, 9, 0x0a, 0x13, 0x17, 0x18, 0x19, 0x1a, 0x22];
+    let wrong = 0;
+    for (let svc = 0; svc < 256; svc++) {
+      for (const tail of ["", "00", "FF00", "FFFFFF"]) {
+        let passed = true;
+        try {
+          Engine.checkCommand(svc.toString(16).padStart(2, "0") + tail);
+        } catch (_) {
+          passed = false;
+        }
+        if (passed !== readServices.includes(svc)) wrong++;
+      }
+    }
+    ok(wrong === 0, "حارس القراءة يرفض كل خدمة غير قراءة من 256 خدمة");
+  }
+  {
+    const partial = Engine.analyzeFindings([], null, ["760"], {}, [], null);
+    ok(Engine.buildHomeVerdict(true, partial, []).body.includes("لم تُفحص الفرامل"), "البطاقة تذكر الفرامل غير المقروءة");
+  }
+
   // ل. طبقة البلوتوث لا تعيد إرسال أمر المسح بطريقة ثانية
   {
     const link = new Engine.WebBleLink();

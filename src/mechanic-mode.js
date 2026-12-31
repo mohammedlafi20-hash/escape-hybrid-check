@@ -1,11 +1,12 @@
 "use strict";
 
 /**
- * وضع الميكانيكي المقفل وسجل التدقيق — كراجي فورد إسكيب الهجينة (2005-2008) — الإصدار v0.6.0
+ * وضع الميكانيكي المقفل وسجل التدقيق — كراجي فورد إسكيب الهجينة (2005-2008) — الإصدار v0.6.1
  *
  * تسلسل المسح: فتح الوضع بكلمة MECHANIC، ثم لقطة كاملة محفوظة (prepareClearPlan)،
  * ثم كتابة CLEAR (confirmClearTicket)، ثم إرسال الخدمة 04 مرة واحدة لكل وحدة (executeClearTicket).
  * الإرسال نفسه في Elm327Session.writeOnce وحدها، وكل شك قبل الإرسال يمنعه.
+ * الأصل: reference/fordtool_1.3_java/core/WriteGate.java وAuditLog.java، والفروق المقصودة مدوّنة في CLAUDE.md القسم 5.
  */
 
 (function (root) {
@@ -75,12 +76,67 @@
       .replace(/[\u06f0-\u06f9]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
   }
 
+  // ما تراه القائمة الدائمة (0A) وحدها لا تمحوه الخدمة 04، بل تمحوه السيارة بعد دورات قيادة سليمة
+  const permanentOnly = (e) => e.labels.length === 1 && e.labels[0] === "permanent";
   // P1000 يعني أن الفحوص الذاتية لم تكتمل، وليس عطلاً يُمسح أو يعود
-  const faultEntries = (u) => u.entries.filter((e) => e.code !== "P1000");
+  const faultEntries = (u) => u.entries.filter((e) => e.code !== "P1000" && !permanentOnly(e));
   const faultCodes = (u) => faultEntries(u).map((e) => e.code);
   const withStatus = (u) => faultEntries(u).map((e) => (e.subByte ? `${e.code}-${e.subByte}` : e.code));
   const codeText = (list) => (list === null ? UNREAD : list.length > 0 ? list.join(",") : "لا يوجد");
   const unitFullyRead = (u) => Boolean(u && u.answeredAny && u.storedOk && u.ownRead && !u.pendingLost);
+
+  // ---- اللقطة المجمدة كاملة: يمحوها المسح بلا رجعة، فتُحفظ كل قيمها المدعومة خاماً ومفسَّرة ----
+
+  const pct = (d) => (d[0] * 100) / 255;
+  const trim = (d) => (d[0] * 100) / 128 - 100;
+  const temp = (d) => d[0] - 40;
+  const word = (d) => d[0] * 256 + d[1];
+  const FREEZE_PIDS = {
+    0x04: ["حمل المحرك", "%", 1, pct],
+    0x05: ["حرارة سائل التبريد", "C", 1, temp],
+    0x06: ["تصحيح الوقود القصير", "%", 1, trim],
+    0x07: ["تصحيح الوقود الطويل", "%", 1, trim],
+    0x0b: ["ضغط مجمع السحب", "kPa", 1, (d) => d[0]],
+    0x0c: ["دوران المحرك", "rpm", 2, (d) => word(d) / 4],
+    0x0d: ["السرعة", "كم/س", 1, (d) => d[0]],
+    0x0e: ["توقيت الإشعال", "درجة", 1, (d) => d[0] / 2 - 64],
+    0x0f: ["حرارة هواء السحب", "C", 1, temp],
+    0x10: ["تدفق الهواء MAF", "غ/ث", 2, (d) => word(d) / 100],
+    0x11: ["فتحة الخانق", "%", 1, pct],
+    0x1f: ["زمن الدوران منذ التشغيل", "ث", 2, word],
+    0x2e: ["أمر صمام تطهير البخار", "%", 1, pct],
+    0x2f: ["مستوى الوقود", "%", 1, pct],
+    0x33: ["الضغط الجوي", "kPa", 1, (d) => d[0]],
+    0x42: ["جهد وحدة التحكم", "V", 2, (d) => word(d) / 1000],
+    0x43: ["الحمل المطلق", "%", 2, (d) => (word(d) * 100) / 255],
+    0x45: ["الخانق النسبي", "%", 1, pct],
+    0x46: ["حرارة الجو", "C", 1, temp]
+  };
+
+  async function readFullFreezeFrame(elm) {
+    await elm.setEcu("7E0");
+    const pids = [];
+    for (let base = 0; base < 0x100; base += 0x20) {
+      const r = await elm.query("01" + base.toString(16).toUpperCase().padStart(2, "0"), 4000);
+      if (r.length < 6 || r[0] !== 0x41 || r[1] !== base) break;
+      for (let n = 0; n < 31; n++) {
+        if (r[2 + (n >> 3)] & (0x80 >> (n & 7))) pids.push(base + n + 1);
+      }
+      if ((r[5] & 1) === 0) break;
+    }
+    const lines = [];
+    for (const pid of pids) {
+      if (pid === 0x01 || pid === 0x02) continue; // الجاهزية وكود اللقطة محفوظان في موضعهما
+      const req = "02" + pid.toString(16).toUpperCase().padStart(2, "0") + "00";
+      const r = await elm.query(req, 3000);
+      if (r.length < 4 || r[0] !== 0x42 || r[1] !== pid || r[2] !== 0) continue;
+      const data = r.slice(3);
+      const def = FREEZE_PIDS[pid];
+      const shown = def && data.length >= def[2] ? `${def[0]}: ${def[3](data).toFixed(2)} ${def[1]}` : "غير مفسَّر";
+      lines.push(`${req}: ${data.map((b) => b.toString(16).toUpperCase().padStart(2, "0")).join(" ")} | ${shown}`);
+    }
+    return lines;
+  }
 
   // ---- سجل التدقيق: إضافة فقط، ولا توجد دالة حذف أو تعديل ----
 
@@ -139,19 +195,32 @@
         });
     }
 
-    // آخر أمر مسح خرج فعلاً لهذه السيارة (تُستثنى تجارب المحاكي)
+    /**
+     * آخر مسح لهذه السيارة: وقته، والوحدات التي مُسحت معه خلال دقيقتين، وهل قبلته وحدة منها.
+     * الرفض ليس مسحاً فلا يحجب مسحاً قبله، والرد المجهول يُعدّ مسحاً محتملاً. وتُستثنى تجارب المحاكي.
+     */
     function lastClear(maskedVin) {
       const vin = maskedVin || UNREAD;
       const all = rows().filter((r) => r.maskedVin === vin && !r.simulated);
-      for (let i = all.length - 1; i >= 0; i--) {
-        const r = all[i];
-        if (r.event === "RESULT" && !r.reply.startsWith("NOT_SENT")) return r;
+      const clears = [];
+      all.forEach((r, i) => {
+        const next = all[i + 1];
+        if (r.event === "RESULT" && r.reply.startsWith("ACCEPTED")) clears.push({ r, sure: true });
+        else if (r.event === "RESULT" && r.reply.startsWith("NO_ANSWER")) clears.push({ r, sure: false });
         // سطر INTENT لا تليه نتيجته: أُغلقت الصفحة أثناء الإرسال، فالمصير مجهول
-        if (r.event === "INTENT" && !(all[i + 1] && all[i + 1].event === "RESULT")) {
-          return Object.assign({}, r, { reply: "NO_ANSWER" });
+        else if (r.event === "INTENT" && !(next && ["RESULT", "BLOCKED"].includes(next.event))) {
+          clears.push({ r, sure: false });
         }
-      }
-      return null;
+      });
+      if (clears.length === 0) return null;
+      const at = (c) => Date.parse(c.r.time);
+      const newest = clears.reduce((x, y) => (at(y) >= at(x) ? y : x));
+      const session = clears.filter((c) => at(newest) - at(c) <= 2 * 60 * 1000);
+      return {
+        time: newest.r.time,
+        units: [...new Set(session.map((c) => c.r.unit))],
+        sure: session.some((c) => c.sure)
+      };
     }
 
     return Object.freeze({
@@ -286,12 +355,20 @@
       return keys.sort().reverse(); // الأحدث أولاً، لأن المفتاح ينتهي بالوقت
     }
 
-    function saveSnapshot(scan, simulated) {
+    function saveSnapshot(scan, freezeLines, simulated) {
       const key = SNAPSHOT_PREFIX + new Date(nowFn()).toISOString().replace(/[:.]/g, "-");
       const text =
         `=== لقطة ما قبل المسح${simulated ? " (محاكي)" : ""} ===\n${scan.mechanicReport}\n\n` +
-        `--- الجاهزية وMode 06 واللقطة المجمدة ---\n` +
-        `${JSON.stringify({ readiness: scan.readiness, mode06: scan.mode06, freezeFrame: scan.freezeFrame })}\n\n` +
+        // سطور CODE وUNREAD بصيغة الأصل، تُقرأ آلياً
+        scan.codesResult.entries.map((e) => `CODE|${e.addr}|${e.code}|${e.labels.join("/")}\n`).join("") +
+        scan.unread.map((u) => `UNREAD|${u}\n`).join("") +
+        `\n--- الجاهزية وMode 06 ---\n${JSON.stringify({ readiness: scan.readiness, mode06: scan.mode06 })}\n\n` +
+        `--- اللقطة المجمدة لكمبيوتر المحرك ---\n` +
+        `${
+          scan.freezeFrame
+            ? `الكود: ${scan.freezeFrame.code}\n${freezeLines.join("\n")}`
+            : "لم تُقرأ لقطة مجمدة من كمبيوتر المحرك."
+        }\n\n` +
         `--- الردود الخام (CSV) ---\n${scan.rawCsv}`;
       storage.setItem(key, text);
       if (storage.getItem(key) !== text) throw new Error("لم تُقرأ اللقطة بعد حفظها.");
@@ -322,6 +399,15 @@
         elm,
         Object.assign({}, opts.scanOptions, { includeMode06: true, includeFreezeFrame: true, onStep })
       );
+      // سيارة لم تُعرف لا يُمسح منها شيء، ولو عدّتها شاشات القراءة إسكيب افتراضاً
+      if (!scan.car.isEscapeHybrid || ["car_unknown", "car_default"].includes(scan.car.carKey)) {
+        throw new Error("لم يتأكد التطبيق أن السيارة فورد إسكيب هجينة (لا رقم شاصي ولا رد من كمبيوتر القير)، فلا مسح.");
+      }
+      let freezeLines = [];
+      if (scan.freezeFrame) {
+        onStep("قراءة اللقطة المجمدة كاملة لأن المسح يمحوها...");
+        freezeLines = await readFullFreezeFrame(elm);
+      }
       requireReady(elm, opts);
       requireOpen(epoch);
 
@@ -348,13 +434,33 @@
         "يمحو المسح اللقطة المجمدة (Freeze Frame) ونتائج الفحوص الذاتية، ويعيد الجاهزية وعدّاد المسافة منذ المسح إلى الصفر، وقد يصفّر تعلّم خليط الوقود. وقد حُفظت نسخة منها في اللقطة.",
         `${BATTERY_NOTE} (أكواده الآن: ${codeText(battery).replace(/,/g, "، ")})`
       ];
+      const danger = [...new Set(units.flatMap((x) => x.codes))].filter((c) => {
+        const ex = Engine.explainDtc(c);
+        return ex && ex.driveLevel >= 4;
+      });
+      if (danger.length > 0) {
+        const hv = danger.some((c) => Engine.HV_DANGER_CODES.includes(c));
+        warnings.unshift(
+          `خطر: ${danger.join("، ")} ${hv ? "عطل جهد عالٍ" : "عطل يمنع القيادة"}. محو الكود لا يزيل الخطر، وقد يسمح للسيارة بالعمل من جديد وهي معطوبة. لا تقُدها${hv ? " ولا تلمس الكابلات البرتقالية" : ""} حتى يجد مختص السبب ويصلحه، ولا تمسح إلا بعد الإصلاح.`
+        );
+      }
+      const hybridGaps = scan.unread.filter((u) => /^(7E1|745)/.test(u));
+      if (hybridGaps.length > 0) {
+        warnings.push(
+          `بعض أكواد الهايبرد غير مقروءة (${hybridGaps.join("، ")}). إن ظهر تحذير Stop safely now أو المثلث الأحمر فاقرأ السيارة بـ FORScan قبل المسح.`
+        );
+      }
       if (volts === null) warnings.push("جهد بطارية 12V من منفذ القطعة غير مقروء.");
       else if (volts < LOW_VOLTS) {
-        warnings.push(`جهد بطارية 12V منخفض (${volts.toFixed(1)}V، أقل من 12.0V). اشحنها قبل المسح.`);
+        warnings.push(`جهد بطارية 12V منخفض (${volts.toFixed(1)}V، أقل من 12.0V). الأكواد التي يسببها ضعف هذه البطارية تعود فوراً، فاشحنها أو افحصها أولاً.`);
       }
       if (units.some((x) => x.unit.experimental)) {
         warnings.push("مسح كمبيوتر القير (7E1) تجريبي، ولم يُجرَّب على سيارتك من قبل.");
       }
+
+      warnings.push(
+        "أبقِ السيارة على P مع فرامل اليد. إن رفضت الوحدة فأعد المحاولة مرة واحدة في الحالة الأخرى: السويتش على ON دون تشغيل، أو READY."
+      );
 
       // الحفظ كله قبل عرض المسح، وأي إخفاق فيه يمنع المسح
       if (typeof opts.persistWarnings !== "function" || opts.persistWarnings(scan) !== true) {
@@ -362,7 +468,7 @@
       }
       let snapshotKey;
       try {
-        snapshotKey = saveSnapshot(scan, simulated);
+        snapshotKey = saveSnapshot(scan, freezeLines, simulated);
       } catch (_) {
         throw new Error("تعذر حفظ لقطة ما قبل المسح على الهاتف، فلن يُعرض المسح. أفرغ مساحة ثم أعد المحاولة.");
       }
@@ -394,6 +500,14 @@
         expiresAt: nowFn() + TICKET_MS
       });
       if (units.length > 0) livePlans.add(plan);
+      else {
+        audit.append({
+          maskedVin: scan.car.maskedVin,
+          event: "BLOCKED",
+          unit: wanted.map((u) => u.addr).join("+"),
+          note: `${simTag}لا يوجد ما يُمسح: ${skipped.map((x) => `${x.unit.addr} ${x.reason}`).join(" ")}`
+        });
+      }
       return plan;
     }
 
@@ -497,8 +611,8 @@
         }
         log(
           Object.assign({}, row, {
-            event: "RESULT",
-            reply: res.outcome + (res.raw ? ` ${res.raw}` : ""),
+            event: res.outcome === "NOT_SENT" ? "BLOCKED" : "RESULT",
+            reply: res.outcome === "NOT_SENT" ? "" : res.outcome + (res.raw ? ` ${res.raw}` : ""),
             note: res.message
           })
         );
@@ -530,17 +644,20 @@
         r.cleared = r.remaining = r.appeared = null; // null = غير مقروء
         if (r.outcome === "NOT_SENT") continue;
         const u = afterUnit(r.unit.addr);
-        if (unitFullyRead(u)) {
+        const full = unitFullyRead(u);
+        if (u && u.answeredAny) {
           const now = faultCodes(u);
-          r.cleared = r.before.filter((c) => !now.includes(c));
-          r.remaining = r.before.filter((c) => now.includes(c));
+          const seen = r.before.filter((c) => now.includes(c));
+          // قراءة ناقصة تُثبت ما ظهر فيها، ولا تُثبت زوال ما غاب عنها
+          if (full) r.cleared = r.before.filter((c) => !now.includes(c));
+          if (full || seen.length > 0) r.remaining = seen;
           r.appeared = now.filter((c) => !r.before.includes(c));
         }
         log({
           event: "RECHECK",
           unit: r.unit.addr,
           before: codeText(r.before),
-          after: codeText(unitFullyRead(u) ? withStatus(u) : null),
+          after: full ? codeText(withStatus(u)) : `${UNREAD}${r.remaining ? ` كاملاً، وظهر ${r.remaining.join(",")}` : ""}`,
           note: `إعادة القراءة بعد المسح؛ أكواد 745: ${codeText(battery)}`
         });
       }
@@ -557,14 +674,16 @@
 
     // جملة تُذكر في سؤال «تم إصلاحها» وفي تقرير الميكانيكي
     function lastClearNote(maskedVin) {
-      const r = audit.lastClear(maskedVin);
-      if (!r) return "";
-      const what = r.reply.startsWith("ACCEPTED")
-        ? "قبلته الوحدة"
-        : r.reply.startsWith("REFUSED")
-          ? "رفضته الوحدة"
-          : "لم يُعرف مصيره";
-      return `أُرسل من هذا التطبيق أمر مسح أكواد إلى ${r.unit} في ${r.time.slice(0, 16).replace("T", " ")} UTC و${what}. مسح الكود ليس إصلاحاً.`;
+      const last = audit.lastClear(maskedVin);
+      if (!last) return "";
+      const when = `${last.time.slice(0, 16).replace("T", " ")} UTC`;
+      const units = last.units.join("، ");
+      return (
+        (last.sure
+          ? `مُسحت أكواد بهذا التطبيق (${units}) في ${when}. فكل كود يظهر الآن في هذه الوحدات سُجّل بعد ذلك، أي أنه عاد.`
+          : `أُرسل أمر مسح بهذا التطبيق (${units}) في ${when} ولم يُعرف مصيره، فقد تكون أكواد ذلك الوقت زالت.`) +
+        " مسح الكود ليس إصلاحاً، ولا يعلم التطبيق ما مُسح بجهاز آخر."
+      );
     }
 
     return Object.freeze({

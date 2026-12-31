@@ -1,7 +1,7 @@
 "use strict";
 
 /**
- * واجهة تطبيق كراجي — فورد إسكيب الهجينة (2005-2008) — الإصدار v0.6.0
+ * واجهة تطبيق كراجي — فورد إسكيب الهجينة (2005-2008) — الإصدار v0.6.1
  * تدير الاتصال المستمر بقطعة KONNWEI KW906، الفحص الشامل، تسجيل الرحلات والتشخيص الحركي أثناء السير،
  * الحساسات الحية، سجل المصاريف والوقود وتذكير الزيت بالدينار الأردني، وحفظ التحذيرات الخطيرة لكل سيارة.
  */
@@ -923,7 +923,9 @@
       scan.readiness
     );
     scan.verdict = Engine.buildHomeVerdict(true, scan.analysis, rec.savedWarnings);
-    scan.clearNote = mech.lastClearNote(scan.car.maskedVin);
+    scan.clearNote =
+      mech.lastClearNote(scan.car.maskedVin) ||
+      "لم يُمسح بهذا التطبيق أي كود من هذه السيارة، ولا يُعرف ما مُسح بجهاز آخر.";
     scan.mechanicReport = Engine.buildMechanicReportText(scan);
     appState.lastScan = scan;
 
@@ -2783,6 +2785,7 @@
     }
     if (out.anySent) {
       addLine(body, `أكواد بطارية الهايبرد (745) بعد المسح: ${list(out.battery)}. لا يمسحها هذا التطبيق.`);
+      addLine(body, "الخطوة التالية: أطفئ السيارة، ثم أعدها إلى READY، ثم افحصها من جديد. الكود الذي يعود عطله قائم.");
       addLine(body, "التحذيرات المحفوظة باقية، ولا تزول إلا بزر «تم إصلاحها في الكراج» بعد إصلاح فعلي.");
     }
     if (!out.auditOk) {
