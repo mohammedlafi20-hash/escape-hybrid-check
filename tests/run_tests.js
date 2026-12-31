@@ -380,6 +380,28 @@ async function main() {
     "تدوين سبب عدم قراءة أكواد النهاية عند الإيقاف الفوري المزدوج (إصلاح Karaji #6)"
   );
 
+  // د. اختبار اكتشاف الفحص الحقيقي يوم 31 ديسمبر: بايت الحشو 0xFF على 7E0 مقابل 0x20/0x60 على 745
+  ok(Engine.presentNowStatus(0xff) === false, "بايت الحشو 0xFF في خدمة 1800FF00 على 7E0 لا يُعدّ حاضراً اللحظة");
+  ok(Engine.presentNowStatus(0x60) === true, "بايت 0x60 على 745 يُعدّ حاضراً اللحظة");
+  ok(Engine.presentNowStatus(0x20) === false, "بايت 0x20 على 745 يُعدّ مخزناً سابقاً وغير حاضر اللحظة");
+
+  const realDec31Entries = [
+    { addr: "7E0", code: "P0A1F", status: 0xff, info: DtcDb.lookupDtc("P0A1F") },
+    { addr: "7E0", code: "P1A10", status: 0xff, info: DtcDb.lookupDtc("P1A10") },
+    { addr: "7E0", code: "B1600", status: 0xff, info: DtcDb.lookupDtc("B1600") },
+    { addr: "7E0", code: "P0457", status: 0xff, info: DtcDb.lookupDtc("P0457") },
+    { addr: "745", code: "P0A7D", status: 0x20, info: DtcDb.lookupDtc("P0A7D") },
+    { addr: "745", code: "P0A1F", status: 0x20, info: DtcDb.lookupDtc("P0A1F") },
+    { addr: "745", code: "P0AA7", status: 0x60, info: DtcDb.lookupDtc("P0AA7") }
+  ];
+  const realDec31Analysis = Engine.analyzeFindings(realDec31Entries, scanClean.live, [], {}, [], scanClean.readiness);
+  const fP0A1F = realDec31Analysis.findings.find((f) => f.title.startsWith("P0A1F"));
+  const fP0AA7 = realDec31Analysis.findings.find((f) => f.title.startsWith("P0AA7"));
+  const fP1A10 = realDec31Analysis.findings.find((f) => f.title.startsWith("P1A10"));
+  ok(fP0A1F && fP0A1F.why.includes("مخزن من قبل وغير حاضر"), "تغليب حالة 745 الحقيقية (0x20 مخزن سابقاً) للكود P0A1F على حشو 7E0 (0xFF)");
+  ok(fP0AA7 && fP0AA7.why.includes("العطل حاضر في هذه اللحظة"), "بقاء P0AA7-60 حاضراً في هذه اللحظة");
+  ok(fP1A10 && !fP1A10.why.includes("العطل حاضر في هذه اللحظة"), "عدم الادعاء بأن P1A10-FF حاضر اللحظة والبطارية تعمل");
+
   // 9. فحص خلو جميع ملفات المشروع من الرموز التعبيرية (الإيموجي) ومن رقم الشاصي الخاص
   const rootDir = path.resolve(__dirname, "..");
   const filesToCheck = [

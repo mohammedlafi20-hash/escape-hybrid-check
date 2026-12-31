@@ -11,7 +11,7 @@
     root.FordDtcDb ||
     (typeof require === "function" ? require("./dtc-db.js") : null);
 
-  const APP_VERSION = "0.5.0";
+  const APP_VERSION = "0.5.1";
 
   // ---- 1. حارس القراءة فقط (Read-Only Guard) ----
 
@@ -760,12 +760,22 @@
     return out;
   }
 
+  // أثبت الفحص الحقيقي على فورد إسكيب 2007 يوم 31 ديسمبر أن كمبيوتر المحرك 7E0 يرجع بايت الحالة 0xFF
+  // لكل الأكواد في الخدمة 1800FF00 (حشو ثابت)، بينما يرجع كمبيوتر البطارية 745 حالة حقيقية (0x20 مخزن سابقاً، 0x60 حاضر الآن).
+  function isFillerMode18Status(s) {
+    return s !== null && s !== undefined && (s & 0x100) === 0 && (s & 0xff) === 0xff;
+  }
+
   function presentNowStatus(s) {
+    if (s === null || s === undefined || isFillerMode18Status(s)) return false;
     return (s & 0x100) !== 0 ? (s & 0x01) !== 0 : (s & 0x40) !== 0;
   }
 
   function statusByteArabic(s) {
     if (s === null || s === undefined) return "";
+    if (isFillerMode18Status(s)) {
+      return "مسجّل في الذاكرة (بايت FF لا يحدّد هل العطل حاضر الآن أم سابق)";
+    }
     let now = false;
     let stored = false;
     if ((s & 0x100) !== 0) {
@@ -1528,18 +1538,27 @@
     const out = [];
     const distinct = new Set();
     const presentSet = new Set();
+    const explicitPastSet = new Set();
     const unsureSet = new Set();
 
     for (const ce of codeEntries || []) {
       if (ce.code === "P1000") continue;
       distinct.add(ce.code);
-      if (ce.status === null || ce.status === undefined) unsureSet.add(ce.code);
-      else if (presentNowStatus(ce.status)) presentSet.add(ce.code);
+      if (ce.status === null || ce.status === undefined || isFillerMode18Status(ce.status)) {
+        unsureSet.add(ce.code);
+      } else if (presentNowStatus(ce.status)) {
+        presentSet.add(ce.code);
+      } else {
+        explicitPastSet.add(ce.code);
+      }
     }
 
     const pastSet = new Set();
     for (const c of distinct) {
-      if (!unsureSet.has(c) && !presentSet.has(c)) pastSet.add(c);
+      if (presentSet.has(c)) continue;
+      if (explicitPastSet.has(c) || !unsureSet.has(c)) {
+        pastSet.add(c);
+      }
     }
 
     const flags = driverFlags || {};
@@ -1936,7 +1955,7 @@
   function buildMechanicReportText(scanResult) {
     if (!scanResult) return "لا توجد بيانات فحص حالية.";
     const lines = [];
-    lines.push("=== تقرير فحص فورد إسكيب الهجينة (2007) للميكانيكي ===");
+    lines.push(`=== تقرير فحص فورد إسكيب الهجينة (2007) للميكانيكي [إصدار v${scanResult.version || APP_VERSION}] ===`);
     lines.push(`التاريخ: ${scanResult.timestamp}`);
     lines.push(`تعريف المركبة: ${scanResult.car.summary} (${scanResult.car.maskedVin || "الشاصي محجوب"})`);
     lines.push("ملاحظة: التطبيق في وضع القراءة فقط ولم يمسح أي كود.");
@@ -1946,12 +1965,16 @@
     }
 
     if (scanResult.live && scanResult.live.km_since_clear !== null) {
+      const miSince = Math.round(scanResult.live.km_since_clear / 1.609344);
+      const kmSince = Math.round(scanResult.live.km_since_clear);
+      const milStr =
+        scanResult.live.km_with_mil !== null
+          ? `${Math.round(scanResult.live.km_with_mil / 1.609344)} ميل (${Math.round(scanResult.live.km_with_mil)} كم)`
+          : "غير مقروء";
       lines.push(
-        `المسافة منذ آخر مسح/فصل بطارية: ${Math.round(scanResult.live.km_since_clear)} كم (${
+        `المسافة منذ آخر مسح/فصل بطارية: ${miSince} ميل (${kmSince} كم — ${
           scanResult.live.warmups_since_clear ?? "?"
-        } دورة تسخين) | المسافة بلمبة المحرك: ${
-          scanResult.live.km_with_mil !== null ? Math.round(scanResult.live.km_with_mil) + " كم" : "غير مقروء"
-        }`
+        } دورة تسخين) | المسافة بلمبة المحرك: ${milStr}`
       );
     }
 

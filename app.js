@@ -223,7 +223,7 @@
     if (tabName !== "sensors" && appState.liveSensorsActive) {
       stopSensorsLive("تم إيقاف التحديث الحي لمغادرة شاشة الحساسات.");
     }
-    const allPanels = ["home", "check", "sensors", "costs", "more"];
+    const allPanels = ["home", "check", "trip", "sensors", "costs", "more"];
     for (const p of allPanels) {
       const node = el(`tab-${p}`);
       if (node) node.classList.toggle("hidden", p !== tabName);
@@ -235,7 +235,11 @@
   }
 
   function switchSubTab(subName) {
-    const subs = ["wrong", "codes", "battery", "trip", "selftest", "fullread"];
+    if (subName === "trip") {
+      switchMainTab("trip");
+      return;
+    }
+    const subs = ["wrong", "codes", "battery", "selftest", "fullread"];
     for (const s of subs) {
       const node = el(`subtab-${s}`);
       if (node) node.classList.toggle("hidden", s !== subName);
@@ -2572,8 +2576,18 @@
 
   function openTripRecorderScreen() {
     stopSensorsLive();
-    switchMainTab("check");
-    switchSubTab("trip");
+    switchMainTab("trip");
+  }
+
+  function createKonnweiLink() {
+    const link = new Engine.WebBleLink(appendBleLog, () => {
+      stopSensorsLive("انقطع اتصال البلوتوث مع القطعة.");
+      appState.connected = false;
+      renderConnectionState();
+    });
+    const origConnect = link.connect.bind(link);
+    link.connect = () => origConnect("konnwei");
+    return link;
   }
 
   function updateTripLiveDisplay(upd) {
@@ -2641,11 +2655,33 @@
   }
 
   async function startTripRecording(opts = {}) {
-    if (appState.busy || appState.activeTripSession) return;
-    stopSensorsLive();
-    if (!appState.connected || !appState.elm) {
-      alert("اتصل بقطعة KONNWEI أولاً من الرئيسية (أو شغّل المحاكي).");
+    const setupToast = el("trip-setup-toast");
+    if (appState.activeTripSession) {
+      if (setupToast) setupToast.textContent = "تسجيل الرحلة يعمل بالفعل في الأسفل.";
       return;
+    }
+    if (appState.busy) {
+      if (setupToast) {
+        setupToast.textContent = "انتظر ثواني قليلة حتى تنتهي قراءة الفحص الجارية ثم اضغط «بدء تسجيل الرحلة الآن».";
+      }
+      return;
+    }
+
+    stopSensorsLive();
+    if (setupToast) setupToast.textContent = "";
+
+    // إن لم يكن متصلاً بعد، نتصل بقطعة KONNWEI تلقائياً دون الحاجة للرجوع للرئيسية!
+    if (!appState.connected || !appState.elm) {
+      if (!navigator.bluetooth) {
+        alert("افتح الرابط في متصفح Bluefy على الآيفون للاتصال بقطعة KONNWEI، أو جرّب زر محاكي الرحلة من شاشة (المزيد ...).");
+        return;
+      }
+      if (setupToast) setupToast.textContent = "جاري الاتصال بقطعة KONNWEI لبدء تسجيل الرحلة مباشرة...";
+      await startSession(createKonnweiLink(), false);
+      if (!appState.connected || !appState.elm) {
+        if (setupToast) setupToast.textContent = "لم يكتمل الاتصال بالقطعة؛ أعد المحاولة.";
+        return;
+      }
     }
 
     const modeVal = opts.forceMode || el("select-trip-mode").value;
@@ -2653,38 +2689,41 @@
     const note = opts.forceNote !== undefined ? opts.forceNote : el("input-trip-note").value;
 
     appState.busy = true;
-    await acquireWakeLock();
-
-    el("trip-status-badge").className = "status-badge ok";
-    el("trip-status-badge").textContent = watchParked ? "مراقبة نشطة" : "يسجّل أثناء السير";
-    el("btn-trip-start").disabled = true;
-    el("trip-active-card").classList.remove("hidden");
-    el("trip-live-headline").textContent = watchParked
-      ? "جاري المراقبة المتصلة أثناء الوقوف..."
-      : "جاري تسجيل الرحلة أثناء السير (اترك الهاتف جانباً)...";
-    el("btn-trip-stop").textContent = "إيقاف التسجيل وإصدار التقرير التشخيصي";
-    el("trip-live-toast").textContent = "جاري قراءة أكواد البداية وتجهيز العينات...";
-    el("trip-live-events-count").textContent = "العلامات والأحداث: 0";
-
-    const session = new Trips.TripSession(appState.elm, {
-      note,
-      watchParked,
-      codeEverySec: opts.codeEverySec,
-      samplePauseMs: opts.samplePauseMs,
-      maxSamples: opts.maxSamples || 0,
-      onUpdate: (upd) => {
-        updateTripLiveDisplay(upd);
-        if (opts.onSampleHook) opts.onSampleHook(upd);
-      },
-      onEvent: (ev) => {
-        el("trip-live-events-count").textContent = `العلامات والأحداث: ${session.events.length}`;
-        el("trip-live-toast").textContent = `[${ev.t} ث] ${ev.detail}`;
-      }
-    });
-
-    appState.activeTripSession = session;
-
     try {
+      await acquireWakeLock();
+
+      el("trip-status-badge").className = "status-badge ok";
+      el("trip-status-badge").textContent = watchParked ? "مراقبة نشطة" : "يسجّل أثناء السير";
+      el("btn-trip-start").disabled = true;
+      el("trip-active-card").classList.remove("hidden");
+      el("trip-live-headline").textContent = watchParked
+        ? "جاري المراقبة المتصلة أثناء الوقوف..."
+        : "جاري تسجيل الرحلة أثناء السير (اترك الهاتف جانباً)...";
+      el("btn-trip-stop").textContent = "إيقاف التسجيل وإصدار التقرير التشخيصي";
+      el("trip-live-toast").textContent = "جاري قراءة أكواد البداية وتجهيز العينات الحية...";
+      el("trip-live-events-count").textContent = "العلامات والأحداث: 0";
+
+      const session = new Trips.TripSession(appState.elm, {
+        note,
+        watchParked,
+        codeEverySec: opts.codeEverySec,
+        samplePauseMs: opts.samplePauseMs,
+        maxSamples: opts.maxSamples || 0,
+        onUpdate: (upd) => {
+          updateTripLiveDisplay(upd);
+          if (upd.samplesCount === 1) {
+            el("trip-live-toast").textContent = "بدأ تسجيل العينات الحية بنجاح — يمكنك التحرك الآن بأمان.";
+          }
+          if (opts.onSampleHook) opts.onSampleHook(upd);
+        },
+        onEvent: (ev) => {
+          el("trip-live-events-count").textContent = `العلامات والأحداث: ${session.events.length}`;
+          el("trip-live-toast").textContent = `[${ev.t} ث] ${ev.detail}`;
+        }
+      });
+
+      appState.activeTripSession = session;
+
       const completed = await session.run();
       appState.viewedTrip = completed;
 
@@ -2859,9 +2898,17 @@
   }
 
   function bindTripEvents() {
+    el("btn-connect-and-trip").addEventListener("click", async () => {
+      openTripRecorderScreen();
+      await startTripRecording({ forceMode: "drive" });
+    });
     el("btn-home-start-trip").addEventListener("click", openTripRecorderScreen);
+    el("btn-wrong-goto-trip").addEventListener("click", openTripRecorderScreen);
     el("btn-sensors-goto-trip").addEventListener("click", openTripRecorderScreen);
     el("btn-sim-drive-trip").addEventListener("click", runSimulatedDriveTrip);
+    el("btn-force-reload").addEventListener("click", () => {
+      window.location.href = window.location.pathname + "?r=" + Date.now();
+    });
 
     el("btn-trip-start").addEventListener("click", () => startTripRecording());
 

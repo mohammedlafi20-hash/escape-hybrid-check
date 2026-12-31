@@ -691,7 +691,7 @@ body {
   width: 100%;
   max-width: 760px;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
 }
 
 .nav-tab {
@@ -700,10 +700,10 @@ body {
   background: transparent;
   color: var(--text-secondary);
   font-family: var(--font-arabic);
-  font-size: 0.86rem;
+  font-size: 0.81rem;
   font-weight: 600;
   min-height: 56px;
-  padding: 0.4rem 0.25rem;
+  padding: 0.4rem 0.15rem;
   cursor: pointer;
   border-top: 3px solid transparent;
   transition: color 0.15s ease, background-color 0.15s ease;
