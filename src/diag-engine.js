@@ -11,7 +11,7 @@
     root.FordDtcDb ||
     (typeof require === "function" ? require("./dtc-db.js") : null);
 
-  const APP_VERSION = "0.5.1";
+  const APP_VERSION = "0.5.2";
 
   // ---- 1. حارس القراءة فقط (Read-Only Guard) ----
 

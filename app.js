@@ -1230,16 +1230,87 @@
     if (t) t.textContent = msg;
   }
 
-  function downloadTextFile(text, filename, mime = "text/plain;charset=utf-8") {
-    const blob = new Blob([text], { type: mime });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+  // نافذة احتياطية تعرض النص كاملاً مع زر نسخ، لأن متصفحات الآيفون (Bluefy) قد تتجاهل التنزيل المباشر
+  function showTextFallback(text, filename) {
+    const old = document.getElementById("text-fallback-overlay");
+    if (old) old.remove();
+    const wrap = document.createElement("div");
+    wrap.id = "text-fallback-overlay";
+    wrap.setAttribute("dir", "rtl");
+    wrap.style.cssText =
+      "position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;padding:12px;";
+    const box = document.createElement("div");
+    box.style.cssText =
+      "background:#fff;color:#111;border-radius:12px;padding:14px;width:100%;max-width:640px;max-height:90vh;display:flex;flex-direction:column;gap:8px;";
+    const msg = document.createElement("p");
+    msg.textContent = `تعذر تنزيل الملف مباشرة في هذا المتصفح. انسخ المحتوى بالزر أدناه والصقه في ملاحظات أو رسالة (اسم الملف المقترح: ${filename}).`;
+    const ta = document.createElement("textarea");
+    ta.readOnly = true;
+    ta.value = text;
+    ta.style.cssText = "flex:1;min-height:220px;font-family:monospace;font-size:12px;direction:ltr;";
+    const status = document.createElement("div");
+    const row = document.createElement("div");
+    row.style.cssText = "display:flex;gap:8px;";
+    const copy = document.createElement("button");
+    copy.type = "button";
+    copy.className = "btn btn-primary";
+    copy.textContent = "نسخ المحتوى كاملاً";
+    copy.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(text);
+      } catch (_) {
+        ta.select();
+        ta.setSelectionRange(0, text.length);
+        document.execCommand("copy");
+      }
+      status.textContent = "تم النسخ.";
+    });
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "btn btn-secondary";
+    close.textContent = "إغلاق";
+    close.addEventListener("click", () => wrap.remove());
+    row.appendChild(copy);
+    row.appendChild(close);
+    box.appendChild(msg);
+    box.appendChild(ta);
+    box.appendChild(status);
+    box.appendChild(row);
+    wrap.appendChild(box);
+    document.body.appendChild(wrap);
+  }
+
+  async function downloadTextFile(text, filename, mime = "text/plain;charset=utf-8") {
+    const isIos = /iPhone|iPad|iPod/i.test(navigator.userAgent || "");
+    try {
+      const file = new File([text], filename, { type: mime.split(";")[0] });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file], title: filename });
+        return;
+      }
+    } catch (err) {
+      if (err && err.name === "AbortError") return; // ألغى المستخدم نافذة المشاركة
+    }
+    if (isIos) {
+      showTextFallback(text, filename);
+      return;
+    }
+    try {
+      const blob = new Blob([text], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      a.style.display = "none";
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => {
+        a.remove();
+        URL.revokeObjectURL(url);
+      }, 4000);
+    } catch (_) {
+      showTextFallback(text, filename);
+    }
   }
 
   function getFullReadExportText() {
