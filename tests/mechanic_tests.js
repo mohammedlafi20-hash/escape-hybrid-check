@@ -469,6 +469,74 @@ async function runMechanicTests(ok) {
     ok(Engine.buildHomeVerdict(true, partial, []).body.includes("لم تُفحص الفرامل"), "البطاقة تذكر الفرامل غير المقروءة");
   }
 
+  // م. فحص ما بعد الإصلاح: قراءة فقط، ويقارن بآخر لقطة مسح بعدها التطبيق
+  {
+    const scanOf = async (profile, overrides = {}, patch) => {
+      const link = new Engine.SimEscape2007Link(profile);
+      link.delayMs = 0;
+      link.simOverrides = overrides;
+      if (patch) patch(link);
+      await link.connect();
+      const elm = new Engine.Elm327Session(link);
+      await elm.init("0");
+      return Engine.performFullScan(elm);
+    };
+    const sim = { simulated: true };
+    const has = (list, ...parts) => list.some((x) => parts.every((p) => x.includes(p)));
+    const healthy = await scanOf("healthy");
+
+    const t = await setup();
+    ok(t.mech.afterRepairCheck(healthy, sim).level === "INCONCLUSIVE", "لا لقطة: لا يُحكم بنجاح ولو خلت السيارة من الأكواد");
+    const { ticket } = await t.ready();
+    const uncleared = t.mech.afterRepairCheck(await Engine.performFullScan(t.elm), sim);
+    ok(!has(uncleared.reasons, "مُسحت ثم عادت") && has(uncleared.figures, "باقٍ", "P0457"), "كود لم يمسحه التطبيق لا يُقال إنه عاد");
+    await t.mech.executeClearTicket(t.elm, ticket, t.opts);
+    t.mech.lock();
+    const sentBefore = t.writes().length;
+
+    const pass = t.mech.afterRepairCheck(healthy, sim);
+    ok(pass.level === "PASS" && has(pass.figures, "زال", "7E0 P0457"), "نجاح: لا كود، والفحوص مكتملة، والوضع مقفل");
+    ok(has(pass.figures, "Megger"), "النجاح لا يُثبت سلامة العزل إن كان كوده في اللقطة");
+    ok(t.mech.afterRepairCheck(healthy).level === "INCONCLUSIVE", "لقطة المحاكي لا تُقارن بالسيارة الحقيقية");
+
+    const saved = t.mech.afterRepairCheck(healthy, { simulated: true, savedWarnings: [{ code: "P0AA7" }] });
+    ok(saved.level === "CHECK" && has(saved.reasons, "P0AA7"), "تحذير محفوظ لم يؤكَّد إصلاحه يمنع النجاح");
+    const pend = Object.assign({}, healthy, {
+      readiness: { mil: false, count: 0, monitors: [{ name: "EVAP", done: false }, { name: "Catalyst", done: true }] }
+    });
+    ok(t.mech.afterRepairCheck(pend, sim).level === "CHECK", "مراقب واحد ناقص يمنع النجاح");
+    ok(t.mech.afterRepairCheck(Object.assign({}, healthy, { readiness: null }), sim).level === "CHECK", "جاهزية غير مقروءة تمنع النجاح");
+    ok(t.mech.afterRepairCheck(Object.assign({}, healthy, { live: null }), sim).level === "CHECK", "بطارية غير مقروءة تمنع النجاح");
+    ok(
+      t.mech.afterRepairCheck(healthy, { simulated: true, driverFlags: { stopSeen: true } }).level === "CHECK",
+      "ملاحظة السائق Stop safely now تمنع النجاح"
+    );
+    const lean = Object.assign({}, healthy, { live: Object.assign({}, healthy.live, { total_trim: 18 }) });
+    ok(has(t.mech.afterRepairCheck(lean, sim).reasons, "تصحيح وقود مرتفع"), "تصحيح وقود +18% يمنع النجاح");
+
+    const silent = Object.assign({}, healthy, {
+      unread: ["7E0"],
+      codesResult: Object.assign({}, healthy.codesResult, {
+        units: healthy.codesResult.units.map((u) =>
+          u.addr === "7E0" ? Object.assign({}, u, { answeredAny: false, storedOk: false, ownRead: false, entries: [] }) : u
+        )
+      })
+    });
+    const gap = t.mech.afterRepairCheck(silent, sim);
+    ok(gap.level === "CHECK" && has(gap.figures, "غير مقروء الآن", "P0457") && !gap.figures.some((x) => x.startsWith("زال") && x.includes("P0457")), "وحدة لم تُقرأ لا يُقال إن كودها زال");
+
+    const back = t.mech.afterRepairCheck(await scanOf("faulty_escape2007"), sim);
+    ok(back.level === "FAIL" && has(back.reasons, "مُسحت ثم عادت", "7E0 P0457"), "كود مُسح ثم عاد: العطل قائم");
+    ok(has(back.reasons, "P0AA7", "745") && !has(back.reasons, "مُسحت ثم عادت", "745"), "أكواد 745 تمنع النجاح ولا يُقال إنها مُسحت");
+
+    // لقطة أحدث بلا مسح بعدها لا تحجب اللقطة التي مُسح بعدها
+    t.clock.now += 5 * MIN;
+    t.mech.unlock("MECHANIC");
+    await t.mech.prepareClearPlan(t.elm, t.opts);
+    ok(has(t.mech.afterRepairCheck(healthy, sim).figures, "زال", "7E0 P0457"), "المقارنة باللقطة التي مُسح بعدها لا بلقطة أحدث");
+    ok(t.writes().length === sentBefore, "فحص ما بعد الإصلاح لا يرسل أمر مسح");
+  }
+
   // ل. طبقة البلوتوث لا تعيد إرسال أمر المسح بطريقة ثانية
   {
     const link = new Engine.WebBleLink();

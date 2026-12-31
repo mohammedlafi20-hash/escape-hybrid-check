@@ -348,7 +348,7 @@ async function main() {
   );
   ok(completedTrip.dataCsv.includes("Vehicle speed (mph)"), "تضمين السرعة بالميل في ملف CSV المصدّر");
 
-  // ج. اختبار رحلة لبطارية متوازنة تحت الحمل (< 0.30V) لتمييز عطل دائرة العزل عن ضعف الخلايا + اختبار الضغطة الثانية للإيقاف الفوري
+  // ج. اختبار رحلة لبطارية متوازنة تحت الحمل (< 0.30V) قصيرة لا تكفي لتبرئة الخلايا + اختبار الضغطة الثانية للإيقاف الفوري
   const balancedLink = new Engine.SimEscape2007Link("faulty_escape2007");
   balancedLink.delayMs = 0;
   balancedLink.speedKmh = 60;
@@ -374,8 +374,85 @@ async function main() {
   const balTrip = await balSess.run();
   ok(
     balTrip.plainFacts.some((f) => f.includes("متقاربة الجهد") && f.includes("0.15")),
-    "تمييز تماسك مجموعات البطارية تحت الحمل وترجيح حصر العطل في دائرة العزل"
+    "ذكر تقارب جهد المجموعات في الرحلة"
   );
+  ok(
+    balTrip.plainFacts.some((f) => f.includes("متقاربة الجهد") && f.includes("لا تثبت سلامة الخلايا") && f.includes("الرحلة قصيرة")) &&
+      balTrip.plainFacts.some((f) => f.includes("MECS") && f.includes("فحص غير حاسم للمضخة")),
+    "رحلة قصيرة لا تبرّئ الخلايا ولا المضخة"
+  );
+  {
+    // رحلات مصنوعة بعينات صريحة: كل عينة 10 ثوان
+    const base = { rpm: 1500, speed_kmh: 50, load: 40, stft: 0, ltft: 0, maf: 10, ect: 85, aux_v: 14.2, mect: 30, soc: 53, pack_v: 330, mod_delta: 0.1, mod_tmin: 30, mod_tmax: 32, chg_lim: 60, dis_lim: 60 };
+    const trip = (list, extra = {}) => {
+      const samples = list.map((x, i) => {
+        const v = Object.assign({ lambda: null }, base, x);
+        v.speed_mph = v.speed_kmh / 1.609344;
+        v.total_trim = v.stft + v.ltft;
+        return { n: i + 1, t: i * 10, clock: "00:00:00", values: v };
+      });
+      const sec = samples.length * 10;
+      return Trips.buildCompletedTripRecord(Object.assign({
+        startedIso: "-", endedIso: "-", durationSec: sec, car: { summary: "", maskedVin: "" }, note: "",
+        watchParked: false, samples, events: [], markersCount: 0, distanceKm: (sec * 50) / 3600, engineFuelLitres: 0,
+        usedIdealLambda: true, engineRunSeconds: sec, startCodesResult: null, endCodesResult: null, endCodesNote: "", rawCsv: ""
+      }, extra));
+    };
+    const rep = (n, x = {}) => Array.from({ length: n }, () => x);
+    const warned = (t, w) => t.loadWarnings.concat(t.urgentFindings).some((x) => x.includes(w));
+    const fact = (t, w) => t.plainFacts.some((x) => x.includes(w));
+    const idle = { speed_kmh: 0, rpm: 1100, load: 83, maf: 5, stft: 8, ltft: 15 };
+
+    // فقر الوقود: الحمل الحقيقي بالهواء أو الدوران، لا بنسبة الحمل
+    const parked = trip(rep(10, idle));
+    ok(warned(parked, "فلا يُميَّز السبب") && !warned(parked, "يُرجَّح اتساخ"), "حمل 83% والمحرك خامل لا يتهم MAF ولا ضغط الوقود");
+    const vac = trip(rep(12, idle).concat(rep(4, { maf: 20, stft: -5, ltft: 3 })));
+    ok(warned(vac, "يرجّح تسرّب هواء") && !warned(vac, "لم يعد إلى الطبيعي"), "فقر عند الخمول يزول تحت الحمل: يرجّح تسرّب هواء");
+    ok(warned(trip(rep(12, idle).concat(rep(4, { maf: 30, stft: -8.6, ltft: 9.4 }))), "لم يعد إلى الطبيعي"), "هبوط المجموع بالقصير وحده لا يُعدّ زوالاً للفقر");
+    ok(warned(trip(rep(12, idle).concat(rep(4, { rpm: 3000, stft: 5, ltft: 15 }))), "يُرجَّح اتساخ حساس الهواء MAF"), "فقر باقٍ تحت الحمل يرجّح MAF أو ضغط الوقود");
+
+    // الثيرموستات والمضخة
+    const cold = trip(rep(66, { speed_kmh: 0, ect: 62 }), { distanceKm: 0 });
+    ok(!warned(cold, "يُشتبه ببقاء بلف") && fact(cold, "لا يُحكم بها على بلف الحرارة"), "الوقوف 11 دقيقة لا يتهم الثيرموستات");
+    ok(warned(trip(rep(66, { ect: 62 })), "يُشتبه ببقاء بلف"), "سير 11 دقيقة دون 70°C يتهم الثيرموستات");
+    ok(fact(cold, "فحص غير حاسم للمضخة"), "الوقوف لا يحكم على المضخة");
+    const long = trip(rep(100));
+    ok(fact(long, "لم تظهر سخونة") && !fact(long, "غير حاسم") && fact(long, "لا يثبت وحده أن المضخة تعمل"), "رحلة طويلة: لم تظهر سخونة، ولا يُقال إن المضخة سليمة");
+
+    // 12 فولت
+    ok(!warned(trip(rep(5).concat(rep(2, { aux_v: 12.4 }), rep(5))), "12V"), "هبطة 12V عابرة في عينتين لا تنبّه");
+    ok(trip(rep(5).concat(rep(3, { aux_v: 12.9 }))).loadWarnings.some((x) => x.includes("12.90")), "12.9V في ثلاث عينات متتالية: تنبيه");
+    ok(trip(rep(5).concat(rep(3, { aux_v: 12.42 }))).urgentFindings.some((x) => x.includes("12.42")), "12.42V في ثلاث عينات متتالية: تنبيه شديد");
+    ok(!warned(trip(rep(6, { aux_v: 12.4, rpm: 0, speed_kmh: 0 })), "12V"), "12.4V والسويتش على ON قبل التشغيل لا تنبّه");
+
+    // حد الشحن وجهد الحزمة
+    const chg = trip(rep(5).concat([{ chg_lim: 7, mod_tmin: 12 }]));
+    ok(fact(chg, "حد تيار الشحن المسموح إلى 7.0") && fact(chg, "ولا يُجزم به"), "حد شحن 7A مع البرودة: محتمل لا طبيعي");
+    ok(warned(trip(rep(5).concat([{ chg_lim: 7 }])), "حد تيار الشحن"), "حد شحن 7A بلا برودة ولا امتلاء: تنبيه");
+    const swing = trip(rep(5).concat([{ pack_v: 278.2, maf: 30 }, { pack_v: 382.2 }]));
+    ok(fact(swing, "بين 278.2 و382.2") && fact(swing, "بغير قياس التيار") && swing.loadWarnings.length === 0, "مدى الجهد يُعرض بلا حكم على الخلايا");
+
+    // الإحماء، وتوقيت الذرى، وLambda
+    const warmup = trip(rep(30, { ect: 60 }).concat(rep(30)));
+    ok(fact(warmup, "قبل بلوغ المحرك 75°C: دار المحرك في 30 من 30") && fact(warmup, "بعد بلوغ المحرك 75°C: دار المحرك في 30 من 30"), "أرقام الإحماء منفصلة وغير محذوفة");
+    ok(/أدنى جهد للهايبرد: 278\.2 V عند الثانية 50 .*MAF 30\.00/.test(swing.reportText), "التقرير يذكر توقيت الذروة وظروفها");
+    ok(/Lambda\): غير مقروء/.test(swing.reportText) && /Lambda\): غير مدعوم/.test(trip(rep(3), { lambdaSupported: false }).reportText), "Lambda غير مدعوم يُميَّز من غير مقروء");
+  }
+  {
+    // الصفر من كمبيوتر المحرك قراءة لا رد فارغ، وتنبيه 12V فوري أثناء التسجيل
+    const link = new Engine.SimEscape2007Link("faulty_escape2007");
+    link.delayMs = 0;
+    link.speedKmh = 40;
+    await link.connect();
+    const elm = new Engine.Elm327Session(link);
+    await elm.init("0");
+    link.simOverrides = { rpm: 0 };
+    ok((await Trips.readOneTripSample(elm, new Set([0x0c]), 0, 1)).values.rpm === 0, "دوران 0 في وضع الكهرباء يُقرأ صفراً لا «غير مقروء»");
+    link.simOverrides = { auxV: 12.5 };
+    let now = 1700002000000;
+    const rec = await new Trips.TripSession(elm, { samplePauseMs: 0, maxSamples: 6, nowFn: () => now, onUpdate: () => (now += 4000) }).run();
+    ok(rec.events.filter((e) => e.type === "aux_low").length === 1, "تنبيه 12V يقع أثناء التسجيل مرة واحدة");
+  }
   ok(
     balTrip.endCodesNote.includes("إيقاف فوري"),
     "تدوين سبب عدم قراءة أكواد النهاية عند الإيقاف الفوري المزدوج (إصلاح Karaji #6)"
@@ -402,6 +479,13 @@ async function main() {
   ok(fP0A1F && fP0A1F.why.includes("مخزن من قبل وغير حاضر"), "تغليب حالة 745 الحقيقية (0x20 مخزن سابقاً) للكود P0A1F على حشو 7E0 (0xFF)");
   ok(fP0AA7 && fP0AA7.why.includes("العطل حاضر في هذه اللحظة"), "بقاء P0AA7-60 حاضراً في هذه اللحظة");
   ok(fP1A10 && !fP1A10.why.includes("العطل حاضر في هذه اللحظة"), "عدم الادعاء بأن P1A10-FF حاضر اللحظة والبطارية تعمل");
+  ok(fP1A10.why.includes("لا يُعرف") && fP1A10.title.includes("سجّل"), "P1A10-FF: سُجّل، ولا يُعرف أحاضر هو");
+  ok(
+    Engine.codeStateArabic({ status: 0x60 }) === "حاضر الآن" &&
+      Engine.codeStateArabic({ status: 0x20 }).includes("غير حاضر") &&
+      Engine.codeStateArabic({ status: 0xff, labels: ["stored"] }).includes("لا يُعرف"),
+    "غياب «المعلّق» لا يُعدّ دليلاً على قدم الكود"
+  );
 
   // وضع الميكانيكي المقفل وسجل التدقيق (v0.6)
   await runMechanicTests(ok);

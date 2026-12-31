@@ -1,7 +1,7 @@
 "use strict";
 
 /**
- * محرك تسجيل الرحلات والتشخيص الحركي أثناء السير — كراجي فورد إسكيب الهجينة (2005-2008) — الإصدار v0.5.0
+ * محرك تسجيل الرحلات والتشخيص الحركي أثناء السير — كراجي فورد إسكيب الهجينة (2005-2008)
  *
  * يطابق منطق TripLog.java + Report.java من Ford Tool 1.3 مع إصلاحات Ford Tool_Karaji 0.4:
  * 1. تسجيل مستمر بدون لمس الهاتف أثناء القيادة (Hands-Free): يقرأ بيانات المحرك القياسية (7E0)
@@ -11,9 +11,9 @@
  * 3. إيقاف على مرحلتين (إصلاح Karaji #6): الضغطة الأولى تنهي العينة الحالية وتقرأ أكواد نهاية الرحلة؛
  *    والضغطة الثانية (إيقاف فوري) تُنهي فوراً وتدوّن السبب بوضوح بدلاً من إهمال أكواد النهاية بصمت.
  * 4. تحليل حركي مخصص لكشف الأعطال التي لا تظهر أثناء الوقوف:
- *    - تباعد جهد مجموعات البطارية تحت التسارع والكبح (22A911) لتمييز ضعف الخلايا عن عطل دائرة حساس العزل (P0AA7).
+ *    - تباعد جهد مجموعات البطارية تحت التسارع والكبح (22A911) لكشف ضعف الخلايا. تقاربها لا يبرّئها ولا يحكم على العزل.
  *    - هبوط حدود تيار الشحن والتفريغ (22A912 / 22A90F < 30A) في غير حالتي البرودة أو الامتلاء.
- *    - مقارنة تصحيح الوقود (STFT + LTFT) عند التوقف مقابل الحمل العالي لتمييز تهريب الهواء عن ضعف التغذية/MAF.
+ *    - مقارنة تصحيح الوقود (STFT + LTFT) عند التوقف مقابل الحمل العالي ولا يُستدل بهبوط القصير وحده.
  *    - كشف بقاء المحرك بارداً (< 70°C بعد 8 دقائق دوران فعلي — إصلاح Karaji #3 للثيرموستات).
  *    - مراقبة حرارة إلكترونيات الهايبرد MECS (> 65°C — استدعاء 14S19) وحرارة البطارية (50°C / 60°C) وشحن 12V.
  *    - حساب المسافة بالميل والكيلومتر، وحساب استهلاك المحرك للوقود من MAF وخليط الوقود (Fuel Check).
@@ -35,16 +35,27 @@
     BATT_HOT: 50,
     BATT_VERY_HOT: 60,
     TEMP_SPREAD: 10,
+    SHORT_TRIP_SEC: 900, // دون ربع ساعة لا تُختبر البطارية ولا التبريد اختباراً يُبنى عليه
+    BATT_COLD: 25,
     LIMIT_LOW: 30, // حد التيار المنخفض (الأصل ~56-69A في البطارية الدافئة المعتدلة)
     SOC_VERY_LOW: 25,
     SOC_VERY_HIGH: 85,
     MOD_DELTA_WARN: 0.5, // تباعد متوسط تحت الحمل يستحق الملاحظة (المعتاد عند الملاك < 0.30V)
-    MOD_DELTA_HIGH: 1.0, // تباعد كبير تحت الحمل يشير لعدم توازن المجموعات (كما في رحلة 1: 1.95V)
+    MOD_DELTA_HIGH: 1.0, // تباعد كبير تحت الحمل يشير لعدم توازن المجموعات
     ECT_HOT: 105,
     ECT_WARM_MIN: 70, // إصلاح Karaji #3: يجب بلوغ 70°C على الأقل بعد 8 دقائق دوران محرك
     WARMUP_CHECK_SEC: 480,
+    THERMO_MIN_KMH: 40, // لا يُتهم الثيرموستات إلا بعد سير فعلي، فالوقوف والمدفئة يبرّدان المحرك
+    THERMO_MIN_KM: 5,
+    WARM_ENGINE_C: 75,
+    MECS_DRIVE_SEC: 600, // أقل زمن سير فعلي يُعتد به في غياب السخونة
+    MAF_FLOW: 15, // حمل حقيقي على الهواء والوقود؛ نسبة الحمل وحدها ترتفع والمحرك خامل يشحن البطارية
+    RPM_FLOW: 2500,
+    TRIM_HIGH: 10,
     AUX_MIN_WARN: 11.8,
-    AUX_RUN_AVG_MIN: 13.0
+    AUX_LOW: 13.0,
+    AUX_VERY_LOW: 12.6,
+    AUX_REPEAT: 3 // عينات متتالية، فلا تُفزع هبطة عابرة
   };
 
   // الأعمدة القياسية المسجلة في كل عينة أثناء الرحلة
@@ -196,7 +207,10 @@
     for (const pid of TRIP_PIDS_7E0) {
       if (supportedSet && supportedSet.size > 0 && !supportedSet.has(pid)) continue;
       const hex = pid.toString(16).toUpperCase().padStart(2, "0");
-      const tail = extractTail(await elm.query("01" + hex, 2800), [0x41, pid]);
+      const reply = await elm.query("01" + hex, 2800);
+      const at = findHeader(reply, [0x41, pid]);
+      // الصفر هنا قراءة صحيحة (المحرك مطفأ في وضع الكهرباء)، فلا يُعامل كرد فارغ
+      const tail = at < 0 ? null : reply.slice(at + 2);
       const val = decode7E0Pid(pid, tail);
       if (val === null || !Number.isFinite(val)) continue;
 
@@ -303,6 +317,40 @@
       clock: clockStr(),
       values: v
     };
+  }
+
+  // معادلة fuel_check_plan.md: litres = maf * dt / (14.7 * lambda) / 745
+  function fuelLitres(v, dt) {
+    if (!(v.rpm > 0) || !(v.maf > 0)) return 0;
+    const lam = v.lambda > 0.5 ? v.lambda : 1.0;
+    return (v.maf * dt) / (14.7 * lam * 745.0);
+  }
+
+  const sampleGap = (prev, cur) => Math.max(0, Math.min(30, cur.t - prev.t));
+
+  /**
+   * أدنى قراءة 12V في تتابع لا يقل عن AUX_REPEAT عينات تحت الحد. لا يُحتسب ما قبل أول دوران أو حركة،
+   * لأن 12.4V طبيعية والسويتش على ON، ولا دليل قبلها على أن السيارة في READY.
+   */
+  function findLowAux(samples, limit) {
+    let ready = false;
+    let run = 0;
+    let runLowest = null;
+    let lowest = null;
+    for (const s of samples) {
+      const v = s.values;
+      if (v.rpm > 0 || v.speed_kmh > 0) ready = true;
+      if (!ready || typeof v.aux_v !== "number") continue;
+      if (v.aux_v >= limit) {
+        run = 0;
+        runLowest = null;
+        continue;
+      }
+      run += 1;
+      if (!runLowest || v.aux_v < runLowest.values.aux_v) runLowest = s;
+      if (run >= LIMITS.AUX_REPEAT && (!lowest || runLowest.values.aux_v < lowest.values.aux_v)) lowest = runLowest;
+    }
+    return lowest;
   }
 
   function isSampleEmpty(sample) {
@@ -414,6 +462,8 @@
       this.engineFuelLitres = 0;
       this.usedIdealLambda = false;
       this.engineRunSeconds = 0;
+      this.auxAlertLimit = Infinity; // أدنى حد 12V نُبّه إليه، فلا يتكرر التنبيه نفسه
+      this.lambdaSupported = null; // null = لم تُقرأ قائمة القراءات المدعومة
     }
 
     elapsedSec() {
@@ -572,6 +622,7 @@
       try {
         carIdentity = await Engine.readCarIdentity(this.elm);
         const supportedSet = await querySupported01(this.elm);
+        if (supportedSet.size > 0) this.lambdaSupported = supportedSet.has(0x24);
 
         // 1. قراءة الأكواد في بداية الرحلة قبل التحرك
         this.startCodesResult = await Engine.readAllFaultCodes(this.elm);
@@ -629,22 +680,27 @@
               const rpm = sample.values.rpm;
               if (typeof rpm === "number" && rpm > 0) {
                 this.engineRunSeconds += dt;
-                const maf = sample.values.maf;
-                if (typeof maf === "number" && maf > 0) {
-                  const lam =
-                    typeof sample.values.lambda === "number" && sample.values.lambda > 0.5
-                      ? sample.values.lambda
-                      : 1.0;
-                  if (sample.values.lambda === null) this.usedIdealLambda = true;
-                  // معادلة fuel_check_plan.md: litres = maf * dt / (14.7 * lambda) / 745
-                  this.engineFuelLitres += (maf * dt) / (14.7 * lam * 745.0);
-                }
+                if (sample.values.maf > 0 && sample.values.lambda === null) this.usedIdealLambda = true;
+                this.engineFuelLitres += fuelLitres(sample.values, dt);
               }
             }
             prevSampleTimeSec = sample.t;
 
             this.samples.push(sample);
             this._flushMarkers(sample);
+            for (const limit of [LIMITS.AUX_VERY_LOW, LIMITS.AUX_LOW]) {
+              if (limit >= this.auxAlertLimit) break;
+              const low = findLowAux(this.samples, limit);
+              if (!low) continue;
+              this.auxAlertLimit = limit;
+              this._pushEvent(
+                sample.t,
+                "aux_low",
+                `فولتية 12V تحت ${limit.toFixed(1)}V في ${LIMITS.AUX_REPEAT} عينات متتالية (${low.values.aux_v.toFixed(2)}V)`,
+                sample
+              );
+              break;
+            }
             this.onUpdate({
               sample,
               samplesCount: this.samples.length,
@@ -725,6 +781,7 @@
         distanceKm: this.distanceKm,
         engineFuelLitres: this.engineFuelLitres,
         usedIdealLambda: this.usedIdealLambda,
+        lambdaSupported: this.lambdaSupported,
         engineRunSeconds: this.engineRunSeconds,
         startCodesResult: this.startCodesResult,
         endCodesResult: this.endCodesResult,
@@ -750,6 +807,7 @@
       distanceKm,
       engineFuelLitres,
       usedIdealLambda,
+      lambdaSupported = null,
       engineRunSeconds,
       startCodesResult,
       endCodesResult,
@@ -801,46 +859,68 @@
 
     // 2. استخراج اللحظات الحرجة تحت الحمل (أكبر فرق جهد مجموعات، أدنى حد تيار، تصحيح الوقود بالحمل مقابل التوقف)
     let peakDeltaSample = null;
-    let lowestDisLimSample = null;
-    let engineSamples = 0;
-    let movingAuxSum = 0;
-    let movingAuxCount = 0;
+    let lowestLimSample = null; // أدنى حد شحن أو تفريغ
+    let minAuxSample = null;
+    let minPackSample = null;
+    let maxPackSample = null;
+    let maxTrimSample = null;
+    const lowerOf = (best, s, key) =>
+      typeof s.values[key] === "number" && (!best || s.values[key] < best.values[key]) ? s : best;
+    const higherOf = (best, s, key) =>
+      typeof s.values[key] === "number" && (!best || s.values[key] > best.values[key]) ? s : best;
+    const limOf = (s) => Math.min(s.values.chg_lim ?? Infinity, s.values.dis_lim ?? Infinity);
     let trimIdleSum = 0;
     let trimIdleCount = 0;
     let trimLoadSum = 0;
     let trimLoadCount = 0;
+    let ltftLoadSum = 0;
 
     for (const s of samples) {
       const v = s.values;
       if (typeof v.rpm === "number" && v.rpm > 0) {
-        engineSamples += 1;
+        maxTrimSample = higherOf(maxTrimSample, s, "total_trim");
         if (typeof v.total_trim === "number") {
-          if ((v.speed_kmh || 0) < 5 && (v.load || 0) < 35) {
+          // الخمول سرعة مقروءة قرب الصفر وسحب هواء قليل؛ والحمل سحب هواء أو دوران عالٍ لا نسبة الحمل
+          if (v.maf > LIMITS.MAF_FLOW || v.rpm > LIMITS.RPM_FLOW) {
+            trimLoadSum += v.total_trim;
+            ltftLoadSum += v.ltft;
+            trimLoadCount += 1;
+          } else if (typeof v.speed_kmh === "number" && v.speed_kmh < 5) {
             trimIdleSum += v.total_trim;
             trimIdleCount += 1;
-          } else if ((v.speed_kmh || 0) >= 25 || (v.load || 0) >= 45) {
-            trimLoadSum += v.total_trim;
-            trimLoadCount += 1;
           }
         }
       }
-      if ((typeof v.rpm === "number" && v.rpm > 0) || (typeof v.speed_kmh === "number" && v.speed_kmh > 0)) {
-        if (typeof v.aux_v === "number") {
-          movingAuxSum += v.aux_v;
-          movingAuxCount += 1;
-        }
-      }
+      minAuxSample = lowerOf(minAuxSample, s, "aux_v");
+      minPackSample = lowerOf(minPackSample, s, "pack_v");
+      maxPackSample = higherOf(maxPackSample, s, "pack_v");
+      if (limOf(s) < (lowestLimSample ? limOf(lowestLimSample) : Infinity)) lowestLimSample = s;
       if (typeof v.mod_delta === "number") {
         if (!peakDeltaSample || v.mod_delta > peakDeltaSample.values.mod_delta) {
           peakDeltaSample = s;
         }
       }
-      if (typeof v.dis_lim === "number") {
-        if (!lowestDisLimSample || v.dis_lim < lowestDisLimSample.values.dis_lim) {
-          lowestDisLimSample = s;
-        }
-      }
     }
+
+    // طور الإحماء ينتهي عند أول بلوغ 75°C. تُعرض أرقامه منفصلة ولا تُحذف
+    const phases = {
+      cold: { rpmRead: 0, engine: 0, km: 0, litres: 0 },
+      warm: { rpmRead: 0, engine: 0, km: 0, litres: 0 }
+    };
+    let driveSec = 0; // زمن السير الفعلي لا الوقوف
+    let isWarm = false;
+    samples.forEach((s, i) => {
+      const v = s.values;
+      if (v.ect >= LIMITS.WARM_ENGINE_C) isWarm = true;
+      const p = isWarm ? phases.warm : phases.cold;
+      if (typeof v.rpm === "number") p.rpmRead += 1;
+      if (v.rpm > 0) p.engine += 1;
+      if (i === 0) return;
+      const dt = sampleGap(samples[i - 1], s);
+      if (v.speed_kmh >= 5) driveSec += dt;
+      if (v.speed_kmh > 0) p.km += (v.speed_kmh * dt) / 3600.0;
+      p.litres += fuelLitres(v, dt);
+    });
 
     // 3. جمع كل الأكواد المرصودة (بداية + أثناء السير + نهاية) باستثناء P1000
     const allCodesMap = new Map();
@@ -848,7 +928,7 @@
       if (!res || !res.entries) return;
       for (const e of res.entries) {
         if (e.code === "P1000") continue;
-        allCodesMap.set(e.code, e);
+        allCodesMap.set(`${e.addr || e.ecu} ${e.code}`, e);
       }
     };
     collectFrom(startCodesResult);
@@ -868,22 +948,29 @@
       }
     }
 
-    for (const [code, entry] of allCodesMap.entries()) {
+    for (const entry of allCodesMap.values()) {
       const ex = entry.info.explain;
       if (entry.info.level === DtcDb.LEVEL.URGENT) {
         urgentFindings.push(
-          `كود مسجّل (${code} على ${entry.addr || entry.ecu}): ${ex ? ex.title : entry.info.text}.`
+          `${entry.code} على ${entry.addr || entry.ecu} [${Engine.codeStateArabic(entry)}]: ${ex ? ex.title : entry.info.text}.`
         );
       }
     }
 
     // تحليل سلوك بطارية الهايبرد تحت الحمل مقابل كود العزل P0AA7 / P0A1F
     const mdStat = colStats.mod_delta;
-    const disStat = colStats.dis_lim;
-    const chgStat = colStats.chg_lim;
     const btMax = colStats.mod_tmax ? colStats.mod_tmax.max : null;
     const btMin = colStats.mod_tmin ? colStats.mod_tmin.min : null;
     const socStat = colStats.soc;
+
+    // ظروف تمنع أن يُستدل بالقراءات الهادئة على سلامة قطعة
+    const shortTrip = durationSec < LIMITS.SHORT_TRIP_SEC;
+    const coldBattery = btMin !== null && btMin < LIMITS.BATT_COLD;
+    const tripLimits = [
+      shortTrip ? `الرحلة قصيرة (نحو ${Math.max(1, Math.round(durationSec / 60))} د)` : "",
+      coldBattery ? `البطارية باردة (${Math.round(btMin)}°C)` : ""
+    ].filter(Boolean);
+    const limitsText = tripLimits.length > 0 ? `، و${tripLimits.join("، و")}` : "";
 
     if (!socStat && !mdStat && !btMax) {
       loadWarnings.push(
@@ -903,29 +990,34 @@
         );
       } else if (mdStat && samples.length >= 5) {
         plainFacts.push(
-          `بقيت مجموعات البطارية متقاربة الجهد طوال الرحلة: أقصى فرق تحت الحمل ${mdStat.max.toFixed(2)} فولت (المتوسط ${mdStat.avg.toFixed(2)} فولت). تماسك الفرق تحت الحمل يرجّح أن الخلايا متوازنة كهربائياً وأن العطل المسجل محصور في دائرة/حساس العزل أو وحدة المراقبة.`
+          `بقيت مجموعات البطارية متقاربة الجهد في هذه الرحلة: أقصى فرق ${mdStat.max.toFixed(2)} فولت (المتوسط ${mdStat.avg.toFixed(2)} فولت). هذه علامة حسنة لا تثبت سلامة الخلايا${limitsText}. وفرق المجموعات لا يقيس العزل.`
         );
       }
 
-      const minLim = Math.min(
-        disStat ? disStat.min : Infinity,
-        chgStat ? chgStat.min : Infinity
-      );
-      if (Number.isFinite(minLim) && minLim < LIMITS.LIMIT_LOW) {
-        const coldOrFull =
-          (btMin !== null && btMin < 25) || (socStat && socStat.max >= 65);
-        if (coldOrFull) {
+      const minLim = lowestLimSample ? limOf(lowestLimSample) : Infinity;
+      if (minLim < LIMITS.LIMIT_LOW) {
+        const at = lowestLimSample.values;
+        const kind = at.chg_lim === minLim ? "الشحن" : "التفريغ";
+        const cold = typeof at.mod_tmin === "number" && at.mod_tmin < LIMITS.BATT_COLD;
+        const full = at.soc >= 65;
+        const where = `عند الثانية ${lowestLimSample.t}: ${summarizeNearestSample(lowestLimSample)}`;
+        if (cold || full) {
           plainFacts.push(
-            `انخفض حد تيار البطارية المسموح إلى ${minLim.toFixed(1)} أمبير: سلوك طبيعي لأن البطارية كانت باردة (< 25°C) أو مرتفعة الشحن (>= 65%).`
+            `انخفض حد تيار ${kind} المسموح إلى ${minLim.toFixed(1)} أمبير (${where}). قد يكون ذلك من ${
+              cold ? `برودة البطارية (${Math.round(at.mod_tmin)}°C)` : `ارتفاع شحنها (${at.soc.toFixed(1)}%)`
+            }، ولا يُجزم به. إن تكرر والبطارية دافئة وشحنها دون 65% فراجع فني الهايبرد.`
           );
         } else {
-          const atLim = lowestDisLimSample
-            ? ` (أدنى حد تفريغ عند الثانية ${lowestDisLimSample.t}: ${summarizeNearestSample(lowestDisLimSample)})`
-            : "";
           loadWarnings.push(
-            `خفّض كمبيوتر البطارية حد التيار المسموح إلى ${minLim.toFixed(1)} أمبير أثناء السير رغم اعتدال الحرارة والشحن${atLim}: السيارة كانت تحمي البطارية وتحدّ من عزم الهايبرد.`
+            `خفّض كمبيوتر البطارية حد تيار ${kind} المسموح إلى ${minLim.toFixed(1)} أمبير (${where}). لا تفسّره برودة مقروءة ولا شحن مرتفع: السيارة تحمي البطارية وتحدّ من عزم الهايبرد.`
           );
         }
+      }
+
+      if (minPackSample) {
+        plainFacts.push(
+          `تراوح جهد حزمة البطارية بين ${minPackSample.values.pack_v.toFixed(1)} و${maxPackSample.values.pack_v.toFixed(1)} فولت. الجهد يهبط مع السحب ويرتفع مع الشحن في البطارية السليمة أيضاً، فلا يُحكم على الخلايا بغير قياس التيار، والتطبيق لا يقرأ إلا حدوده.`
+        );
       }
 
       if (socStat && (socStat.min < LIMITS.SOC_VERY_LOW || socStat.max > LIMITS.SOC_VERY_HIGH)) {
@@ -972,8 +1064,14 @@
           action: "افحص مضخة تبريد الإلكترونيات (MECS Pump — استدعاء 14S19)."
         });
       } else {
+        const realDrive =
+          driveSec >= LIMITS.MECS_DRIVE_SEC && colStats.speed_kmh && colStats.speed_kmh.max >= LIMITS.THERMO_MIN_KMH;
         plainFacts.push(
-          `أعلى حرارة لتبريد إلكترونيات الهايبرد (MECS) خلال الرحلة: ${Math.round(mectStat.max)}°C (ضمن النطاق الطبيعي <= 65°C؛ المضخة تعمل خلال هذه الرحلة).`
+          `أعلى حرارة لتبريد إلكترونيات الهايبرد (MECS): ${Math.round(mectStat.max)}°C (الحد 65°C). ${
+            realDrive
+              ? "لم تظهر سخونة في هذه الرحلة، وهذا لا يثبت وحده أن المضخة تعمل."
+              : `فحص غير حاسم للمضخة: السير الفعلي نحو ${Math.round(driveSec / 60)} د، ويلزم 10 دقائق على الأقل بسرعة 40 كم/س أو أكثر في بعضها.`
+          } للتأكد بالنظر: افتح السويتش على RUN والسيارة باردة، وراقب حركة السائل في قربة الإلكترونيات.`
         );
       }
     }
@@ -986,7 +1084,15 @@
           `ارتفعت حرارة المحرك إلى ${Math.round(ectStat.max)}°C (فوق 105°C): افحص مستوى سائل التبريد والمضخة والمراوح.`
         );
       } else if (engineRunSeconds >= LIMITS.WARMUP_CHECK_SEC && ectStat.max < LIMITS.ECT_WARM_MIN) {
-        loadWarnings.push(
+        const droveEnough =
+          driveSec >= LIMITS.WARMUP_CHECK_SEC &&
+          distanceKm >= LIMITS.THERMO_MIN_KM &&
+          colStats.speed_kmh.max > LIMITS.THERMO_MIN_KMH;
+        if (!droveEnough) {
+          plainFacts.push(
+            `لم تتجاوز حرارة المحرك ${Math.round(ectStat.max)}°C، ولا يُحكم بها على بلف الحرارة (الثيرموستات): الوقوف والمدفئة يبطئان الإحماء. يلزم سير 8 دقائق و5 كم على الأقل، تتجاوز السرعة في بعضها 40 كم/س.`
+          );
+        } else loadWarnings.push(
           `دار محرك البنزين لمدة ${Math.round(engineRunSeconds / 60)} دقائق خلال الرحلة ولم تتجاوز حرارته ${Math.round(ectStat.max)}°C (أقل من 70°C): يُشتبه ببقاء بلف الحرارة (الثيرموستات) مفتوحاً، وهو يرفع استهلاك البنزين ويمنع اكتمال بعض فحوص الجاهزية.`
         );
       }
@@ -996,19 +1102,28 @@
     const ltftStat = colStats.ltft;
     const totTrimStat = colStats.total_trim;
     if (totTrimStat && Math.abs(totTrimStat.avg) >= 12) {
-      const dir = totTrimStat.avg > 0 ? "فقير Lean (نقص وقود أو هواء زائد)" : "غني Rich";
+      const lean = totTrimStat.avg > 0;
+      const dir = lean ? "فقير Lean (نقص وقود أو هواء زائد)" : "غني Rich";
       let loadCompare = "";
-      if (trimIdleCount >= 2 && trimLoadCount >= 2) {
-        const idleAvg = trimIdleSum / trimIdleCount;
+      if (trimLoadCount < 2) {
+        loadCompare = ` لم يُسجَّل حمل حقيقي (MAF فوق ${LIMITS.MAF_FLOW} غ/ث أو دوران فوق ${LIMITS.RPM_FLOW})، فلا يُميَّز السبب.`;
+      } else {
         const loadAvg = trimLoadSum / trimLoadCount;
-        if (idleAvg > 12 && loadAvg < idleAvg - 5) {
-          loadCompare = ` لوحظ أن التصحيح يرتفع عند التوقف (${idleAvg.toFixed(1)}%) وينخفض تحت الحمل (${loadAvg.toFixed(1)}%)، مما يرجّح تهريب هواء (Vacuum Leak) بعد حساس MAF.`;
-        } else if (Math.abs(loadAvg) >= Math.abs(idleAvg)) {
-          loadCompare = ` بقي التصحيح مرتفعاً حتى تحت الحمل (${loadAvg.toFixed(1)}%)، مما يرجّح اتساخ حساس الهواء MAF أو ضعف ضغط الوقود.`;
+        // المجموع يهبط أيضاً بتأرجح القصير لحظة الدوس، فيُنظر هل زال الفقر من الطويل
+        const ltftLoad = ltftLoadSum / trimLoadCount;
+        const idleAvg = trimIdleCount >= 2 ? trimIdleSum / trimIdleCount : null;
+        loadCompare = ` عند الخمول ${idleAvg === null ? "لم يُسجَّل" : `${idleAvg.toFixed(1)}%`}، وتحت الحمل الحقيقي ${loadAvg.toFixed(1)}% (الطويل وحده ${ltftLoad.toFixed(1)}%).`;
+        if (lean && loadAvg >= LIMITS.TRIM_HIGH) {
+          loadCompare += " بقي الفقر تحت الحمل، فيُرجَّح اتساخ حساس الهواء MAF أو ضعف ضغط الوقود.";
+        } else if (lean && idleAvg > 12 && loadAvg < idleAvg - 5) {
+          loadCompare += " ارتفاعه عند الخمول وتراجعه تحت الحمل يرجّح تسرّب هواء (Vacuum Leak) بعد حساس MAF، ويؤكده فحص الدخان.";
+          if (ltftLoad > 5) {
+            loadCompare += " غير أن الطويل لم يعد إلى الطبيعي، فلا يُستبعد معه حساس MAF ولا ضغط الوقود.";
+          }
         }
       }
       loadWarnings.push(
-        `متوسط مجموع تصحيح الوقود أثناء دوران المحرك بلغ ${totTrimStat.avg > 0 ? "+" : ""}${totTrimStat.avg.toFixed(1)}% (${dir}).${loadCompare}`
+        `متوسط مجموع تصحيح الوقود أثناء دوران المحرك بلغ ${lean ? "+" : ""}${totTrimStat.avg.toFixed(1)}% (${dir}).${loadCompare}`
       );
     } else if (ltftStat && Math.abs(ltftStat.avg) > 10) {
       loadWarnings.push(
@@ -1017,23 +1132,36 @@
     }
 
     // شحن بطارية 12V أثناء السير (محول DC/DC)
-    const auxStat = colStats.aux_v;
-    if (auxStat && auxStat.min < LIMITS.AUX_MIN_WARN) {
+    const auxVeryLow = findLowAux(samples, LIMITS.AUX_VERY_LOW);
+    const auxLow = auxVeryLow || findLowAux(samples, LIMITS.AUX_LOW);
+    if (auxLow) {
+      const text = `هبطت فولتية 12V إلى ${auxLow.values.aux_v.toFixed(2)} فولت في ${LIMITS.AUX_REPEAT} عينات متتالية أو أكثر بعد تشغيل السيارة (المعتاد في READY بين 13.5 و14.5 فولت)`;
+      if (auxVeryLow) {
+        urgentFindings.push(`${text}: يُشتبه بمحوّل الشحن DC/DC أو تأريض ضعيف. افحصهما وبطارية 12V قبل رحلة أخرى، إلا أن تكون أطفأت READY أثناء التسجيل.`);
+      } else {
+        loadWarnings.push(`${text}: افحص أقطاب بطارية 12V وتأريضها ومحوّل الشحن DC/DC.`);
+      }
+    } else if (minAuxSample && minAuxSample.values.aux_v < LIMITS.AUX_MIN_WARN) {
       loadWarnings.push(
-        `هبطت فولتية 12V إلى ${auxStat.min.toFixed(2)} فولت أثناء الرحلة: افحص بطارية 12V الصغيرة ومحول الشحن DC/DC.`
-      );
-    } else if (movingAuxCount >= 5 && engineSamples > 0 && movingAuxSum / movingAuxCount < LIMITS.AUX_RUN_AVG_MIN) {
-      loadWarnings.push(
-        `متوسط فولتية 12V أثناء السير بلغ ${(movingAuxSum / movingAuxCount).toFixed(2)} فولت (المفترض 13.5–14.5 فولت): شحن محول DC/DC ضعيف.`
+        `هبطت فولتية 12V إلى ${minAuxSample.values.aux_v.toFixed(2)} فولت أثناء الرحلة: افحص بطارية 12V الصغيرة ومحول الشحن DC/DC.`
       );
     }
 
-    if (samples.length > 0) {
+    for (const [p, name] of [
+      [phases.cold, colStats.ect ? "قبل بلوغ المحرك 75°C" : "حرارة المحرك غير مقروءة، فلا يُفصل الإحماء"],
+      [phases.warm, "بعد بلوغ المحرك 75°C"]
+    ]) {
+      if (p.rpmRead === 0) continue;
+      const use =
+        p.km >= 0.5 && p.litres > 0.01
+          ? `الاستهلاك نحو ${(p.km / p.litres).toFixed(1)} كم/لتر (${p.km.toFixed(2)} كم بوقود ${p.litres.toFixed(2)} لتر)`
+          : `الوقود ${p.litres.toFixed(2)} لتر، والمسافة ${p.km.toFixed(2)} كم لا تكفي لحساب الاستهلاك`;
       plainFacts.push(
-        `دار محرك البنزين في ${engineSamples} من أصل ${samples.length} عينة (${Math.round(
-          (engineSamples / samples.length) * 100
-        )}% من العينات؛ الباقي وضع كهربائي/توقف هايبرد).`
+        `${name}: دار المحرك في ${p.engine} من ${p.rpmRead} عينة (${Math.round((p.engine / p.rpmRead) * 100)}%). ${use}.`
       );
+    }
+    if (colStats.ect && colStats.ect.max < LIMITS.WARM_ENGINE_C) {
+      plainFacts.push("لم يبلغ المحرك 75°C، فأرقام الدوران والاستهلاك كلها من طور الإحماء، ولا تمثل صرف السيارة المعتاد.");
     }
 
     // استهلاك الوقود المحسوب من المحرك لهذه الرحلة
@@ -1044,7 +1172,7 @@
       // 1 km/L = 2.3521458 US MPG
       engineMpg = engineKmPerL * 2.3521458;
       plainFacts.push(
-        `استهلاك الوقود التقديري من حساسات المحرك خلال الرحلة: نحو ${engineKmPerL.toFixed(1)} كم/لتر (${engineMpg.toFixed(1)} ميل/غالون MPG — الوقود المحسوب ${engineFuelLitres.toFixed(2)} لتر${
+        `استهلاك الوقود التقديري للرحلة كلها مع الإحماء: نحو ${engineKmPerL.toFixed(1)} كم/لتر (${engineMpg.toFixed(1)} ميل/غالون MPG — الوقود المحسوب ${engineFuelLitres.toFixed(2)} لتر${
           usedIdealLambda ? " بافتراض خليط مثالي 14.7" : ""
         }).`
       );
@@ -1087,6 +1215,25 @@
     for (const f of plainFacts) reportLines.push(`  - ${f}`);
 
     reportLines.push("");
+    reportLines.push("--- توقيت أخطر القيم وظروفها ---");
+    const shown = (val, digits, unit) => (typeof val === "number" ? `${val.toFixed(digits)} ${unit}` : "غير مقروء");
+    for (const [name, s, key, digits, unit] of [
+      ["أدنى 12V", minAuxSample, "aux_v", 2, "V"],
+      ["أدنى جهد للهايبرد", minPackSample, "pack_v", 1, "V"],
+      ["أعلى جهد للهايبرد", maxPackSample, "pack_v", 1, "V"],
+      ["أعلى مجموع لتصحيح الوقود", maxTrimSample, "total_trim", 1, "%"]
+    ]) {
+      if (!s) {
+        reportLines.push(`  ${name}: غير مقروء`);
+        continue;
+      }
+      const v = s.values;
+      reportLines.push(
+        `  ${name}: ${v[key].toFixed(digits)} ${unit} عند الثانية ${s.t} (${s.clock}) | السرعة ${shown(v.speed_kmh, 0, "كم/س")} | الدوران ${shown(v.rpm, 0, "rpm")} | MAF ${shown(v.maf, 2, "غ/ث")} | الشحن ${shown(v.soc, 1, "%")}`
+      );
+    }
+
+    reportLines.push("");
     reportLines.push("--- 2. أكواد الأعطال في البداية والنهاية ---");
     const fmtCodes = (res, fallbackNote) => {
       if (!res) return `  ${fallbackNote || "غير مقروء"}`;
@@ -1096,7 +1243,7 @@
           : "  لا توجد أكواد مسجلة";
       }
       return res.entries
-        .map((e) => `  ${e.addr || e.ecu} ${e.code} [${(e.labels || e.lists || []).join("+")}]: ${e.info.text}`)
+        .map((e) => `  ${e.addr || e.ecu} ${e.code} [${(e.labels || e.lists || []).join("+")}] (${Engine.codeStateArabic(e)}): ${e.info.text}`)
         .join("\n");
     };
     reportLines.push("أكواد بداية الرحلة:");
@@ -1119,7 +1266,14 @@
     reportLines.push("--- 4. ملخص القراءات المسجلة (الأدنى / المتوسط / الأعلى) ---");
     for (const col of TRIP_COLUMNS) {
       const st = colStats[col.key];
-      if (!st) continue;
+      if (!st) {
+        if (col.key === "lambda") {
+          reportLines.push(
+            `  ${col.label}: ${lambdaSupported === false ? "غير مدعوم في كمبيوتر المحرك (0124)، فحُسب الوقود بخليط مثالي" : "غير مقروء"}`
+          );
+        }
+        continue;
+      }
       reportLines.push(
         `  ${st.label}: أدنى ${st.min.toFixed(st.digits)} | متوسط ${st.avg.toFixed(st.digits)} | أعلى ${st.max.toFixed(st.digits)}`
       );

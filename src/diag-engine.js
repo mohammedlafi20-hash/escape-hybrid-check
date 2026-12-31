@@ -12,7 +12,7 @@
     root.FordDtcDb ||
     (typeof require === "function" ? require("./dtc-db.js") : null);
 
-  const APP_VERSION = "0.6.1";
+  const APP_VERSION = "0.6.2";
 
   // ---- 1. حارس القراءة فقط (Read-Only Guard) ----
 
@@ -451,7 +451,10 @@
         else if (c === "0132") out = "41320008"; // 2.0 Pa
         else if (c === "0133") out = "41335C"; // 92 kPa (Amman elevation!)
         else if (c === "013C") out = "413C15AE"; // 515 C catalyst
-        else if (c === "0142") out = "4142383C"; // 14.40 V
+        else if (c === "0142") {
+          const mv = typeof ov.auxV === "number" ? Math.round(ov.auxV * 1000) : 0x383c; // 14.40 V
+          out = "4142" + mv.toString(16).toUpperCase().padStart(4, "0");
+        }
         else if (c === "0146") out = "414636"; // 14C ambient
         else if (c === "03") {
           // في الفحص الحقيقي: 7E0 أرجعت P0A1F و P0457
@@ -933,6 +936,17 @@
   function presentNowStatus(s) {
     if (s === null || s === undefined || isFillerMode18Status(s)) return false;
     return (s & 0x100) !== 0 ? (s & 0x01) !== 0 : (s & 0x40) !== 0;
+  }
+
+  // حالة الكود بأمانة: غياب «المعلّق» لا يثبت أن الكود قديم، وبايت FF لا يحدد شيئاً
+  function codeStateArabic(entry) {
+    if (presentNowStatus(entry.status)) return "حاضر الآن";
+    if (entry.status !== null && entry.status !== undefined && !isFillerMode18Status(entry.status)) {
+      return "مخزن من قبل، غير حاضر لحظة القراءة";
+    }
+    return (entry.labels || []).includes("pending")
+      ? "معلّق: رُصد حديثاً، ولا يُعرف أحاضر هو الآن"
+      : "مخزن، ولا يُعرف أحاضر هو الآن";
   }
 
   function statusByteArabic(s) {
@@ -1508,7 +1522,7 @@
       if (low && coldOrFullBattery(v)) {
         notes.push({
           tone: "normal",
-          text: `حدود تيار البطارية: شحن ${v.chg_lim ?? "?"} A / تفريغ ${v.dis_lim ?? "?"} A — منخفضة بشكل طبيعي لأن البطارية باردة (أقل من 25°C) أو ممتلئة.`
+          text: `حدود تيار البطارية: شحن ${v.chg_lim ?? "?"} A / تفريغ ${v.dis_lim ?? "?"} A — منخفضة. قد يكون ذلك من برودة البطارية (أقل من 25°C) أو امتلائها، ولا يُجزم به من قراءة واحدة.`
         });
       } else if (low) {
         notes.push({
@@ -1913,7 +1927,7 @@
         ? "العطل حاضر في هذه اللحظة. "
         : allPast
           ? "مخزن من قبل وغير حاضر في هذه اللحظة (قد يظهر ويختفي فلا يعني زوال الخطر). "
-          : "";
+          : "مخزن، ولا يُعرف من رد الوحدة أحاضر هو الآن. ";
 
       out.push({
         title: `${codes.join("، ")}: ${ex.title}`,
@@ -2358,6 +2372,7 @@
     packVolts,
     presentNowStatus,
     statusByteArabic,
+    codeStateArabic,
     readCarIdentity,
     readUnitCodes,
     readAllFaultCodes,

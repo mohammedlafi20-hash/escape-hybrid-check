@@ -17,7 +17,7 @@
     href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="./index.css?v=0.6.1" />
+  <link rel="stylesheet" href="./index.css?v=0.6.2" />
 </head>
 <body>
   <!-- شريط التحذير الخطير المحفوظ لكل سيارة (يظهر في كل الصفحات ولا يزول إلا بعد الإصلاح) -->
@@ -41,7 +41,7 @@
     <div class="topbar-inner">
       <div class="app-brand">
         <h1>كراجي — فورد إسكيب الهجينة</h1>
-        <span class="app-brand-sub">إصدار v0.6.1 (وضع الميكانيكي المقفل)</span>
+        <span class="app-brand-sub">إصدار v0.6.2 (وضع الميكانيكي المقفل)</span>
       </div>
       <div class="topbar-actions">
         <span id="conn-badge" class="status-badge">غير متصل</span>
@@ -326,7 +326,7 @@
           <span id="trip-status-badge" class="status-badge">جاهز للتسجيل</span>
         </div>
         <p class="muted-note">
-          ملاحظة: تسجيل الرحلة مفتوح ومتاح بالكامل ولا يمنعه وجود أكواد هايبرد أو عزل مسجّلة. يكشف هذا القسم سلوك البطارية الحقيقي أثناء السير: هل تتباعد جهود المجموعات تحت التسارع (22A911) أو يهبط حد تيار التفريغ (22A90F)، أم أن الخلايا متوازنة والعطل محصور في دائرة حساس العزل (P0AA7)؟ وهل تسخن إلكترونيات MECS فوق 65°C؟ وكيف يتغير تصحيح الوقود (+18%) مع الدوس؟
+          يسجل هذا القسم أثناء السير: تباعد جهود مجموعات البطارية (22A911)، وحد تيار التفريغ (22A90F)، وحرارة إلكترونيات MECS (الحد 65°C)، وتصحيح الوقود مع الدوس. الرحلة تكشف عطلاً ولا تثبت سلامة: رحلة قصيرة باردة لا تبرّئ الخلايا ولا المضخة ولا العزل. ولا يمنع التطبيق التسجيل مع وجود أكواد، لكن لا تخرج لرحلة اختبار وكود العزل P0AA7 حاضر أو تحذير «لا تقُد السيارة» ظاهر.
         </p>
         <div class="warn-inline-box">
           <p class="finding-line">
@@ -1006,6 +1006,15 @@
           <div id="mech-result-body" class="button-stack"></div>
         </div>
 
+        <div class="button-stack">
+          <h3>فحص ما بعد الإصلاح</h3>
+          <p class="muted-note">
+            قراءة فقط، ولا يلزمه فتح الوضع. يقرأ الأكواد الآن ويقارنها بلقطة ما قبل المسح: ما زال، وما عاد، وما ظهر. ولا يحكم بالنجاح قبل اكتمال الفحوص الذاتية وتأكيد التحذيرات المحفوظة.
+          </p>
+          <button id="btn-mech-after" type="button" class="btn btn-secondary">فحص ما بعد الإصلاح</button>
+          <div id="mech-after-body" class="button-stack hidden"></div>
+        </div>
+
         <details class="mechanic-details">
           <summary>سجل التدقيق ولقطات ما قبل المسح</summary>
           <p class="muted-note">
@@ -1057,12 +1066,12 @@
     </div>
   </nav>
 
-  <script src="./src/dtc-db.js?v=0.6.1"></script>
-  <script src="./src/diag-engine.js?v=0.6.1"></script>
-  <script src="./src/sensors.js?v=0.6.1"></script>
-  <script src="./src/trip-recorder.js?v=0.6.1"></script>
-  <script src="./src/costs.js?v=0.6.1"></script>
-  <script src="./src/mechanic-mode.js?v=0.6.1"></script>
-  <script src="./app.js?v=0.6.1"></script>
+  <script src="./src/dtc-db.js?v=0.6.2"></script>
+  <script src="./src/diag-engine.js?v=0.6.2"></script>
+  <script src="./src/sensors.js?v=0.6.2"></script>
+  <script src="./src/trip-recorder.js?v=0.6.2"></script>
+  <script src="./src/costs.js?v=0.6.2"></script>
+  <script src="./src/mechanic-mode.js?v=0.6.2"></script>
+  <script src="./app.js?v=0.6.2"></script>
 </body>
 </html>

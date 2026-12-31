@@ -1,7 +1,7 @@
 "use strict";
 
 /**
- * واجهة تطبيق كراجي — فورد إسكيب الهجينة (2005-2008) — الإصدار v0.6.1
+ * واجهة تطبيق كراجي — فورد إسكيب الهجينة (2005-2008) — الإصدار v0.6.2
  * تدير الاتصال المستمر بقطعة KONNWEI KW906، الفحص الشامل، تسجيل الرحلات والتشخيص الحركي أثناء السير،
  * الحساسات الحية، سجل المصاريف والوقود وتذكير الزيت بالدينار الأردني، وحفظ التحذيرات الخطيرة لكل سيارة.
  */
@@ -2681,7 +2681,11 @@
   }
 
   // واصلة غير قاطعة حتى لا ينكسر الكود وحالته (P0AA7-60) على سطرين
-  const keepCodes = (text) => text.replace(/([PCBU][0-9A-F]{4})-([0-9A-F]{2})/g, "$1\u2011$2");
+  // وعزل اتجاه «745 P0AA7» والتاريخ حتى لا ينقلب ترتيبهما داخل السطر العربي
+  const keepCodes = (text) =>
+    text
+      .replace(/([PCBU][0-9A-F]{4})-([0-9A-F]{2})/g, "$1\u2011$2")
+      .replace(/\b7[0-9A-F]{2} [PCBU][0-9A-F]{4}|\d{4}-\d\d-\d\d \d\d:\d\d(:\d\d)? UTC/g, "\u2066$&\u2069");
 
   function addLine(box, text, className = "finding-line") {
     const p = document.createElement("p");
@@ -2830,6 +2834,7 @@
     appState.busy = true;
     el("btn-mech-prepare").disabled = true;
     el("btn-mech-execute").disabled = true;
+    el("btn-mech-after").disabled = true;
     mechToast("");
     try {
       stopSensorsLive();
@@ -2849,6 +2854,7 @@
       appState.busy = false;
       el("btn-mech-prepare").disabled = false;
       el("btn-mech-execute").disabled = false;
+      el("btn-mech-after").disabled = false;
       setProgress("");
       renderMechRecords();
     }
@@ -2884,6 +2890,35 @@
     });
   }
 
+  // قراءة فقط: يقارن أكواد الآن بلقطة ما قبل المسح ويحفظ النتيجة مع الفحوص
+  function runAfterRepairCheck() {
+    const body = el("mech-after-body");
+    body.classList.add("hidden");
+    return runMechanicStep(async ({ scanOptions, onStep }) => {
+      const elm = appState.elm;
+      const scan = await Engine.performFullScan(elm, Object.assign({ onStep }, scanOptions));
+      applyScan(scan);
+      const rec = currentCarRecord();
+      const res = mech.afterRepairCheck(scan, {
+        simulated: elm.link instanceof Engine.SimEscape2007Link,
+        savedWarnings: rec.savedWarnings,
+        driverFlags: rec.driverFlags
+      });
+      scan.mechanicReport = `${res.text}\n\n${scan.mechanicReport}`;
+      saveScanToLocalHistory(scan, true, "فحص ما بعد الإصلاح");
+
+      body.innerHTML = "";
+      const box = document.createElement("div");
+      box.className = { PASS: "finding-item", FAIL: "finding-item lvl-4" }[res.level] || "finding-item lvl-2";
+      addLine(box, res.label, "finding-title");
+      for (const r of res.reasons) addLine(box, r);
+      for (const f of res.figures) addLine(box, f, "muted-note");
+      body.appendChild(box);
+      body.classList.remove("hidden");
+      mechToast("حُفظت النتيجة مع الفحوص المحفوظة.");
+    });
+  }
+
   function bindMechanicEvents() {
     // أخطاء الإدخال تظهر في سطر البطاقة نفسه
     const guarded = (fn) => () => {
@@ -2909,6 +2944,7 @@
     el("btn-mech-prepare").addEventListener("click", prepareMechanicClear);
     el("btn-mech-execute").addEventListener("click", executeMechanicClear);
     el("btn-mech-cancel").addEventListener("click", dropMechPlan);
+    el("btn-mech-after").addEventListener("click", runAfterRepairCheck);
 
     el("btn-mech-pin-save").addEventListener(
       "click",

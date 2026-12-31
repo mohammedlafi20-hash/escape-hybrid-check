@@ -1,7 +1,7 @@
 "use strict";
 
 /**
- * وضع الميكانيكي المقفل وسجل التدقيق — كراجي فورد إسكيب الهجينة (2005-2008) — الإصدار v0.6.1
+ * وضع الميكانيكي المقفل وسجل التدقيق — كراجي فورد إسكيب الهجينة (2005-2008) — الإصدار v0.6.2
  *
  * تسلسل المسح: فتح الوضع بكلمة MECHANIC، ثم لقطة كاملة محفوظة (prepareClearPlan)،
  * ثم كتابة CLEAR (confirmClearTicket)، ثم إرسال الخدمة 04 مرة واحدة لكل وحدة (executeClearTicket).
@@ -672,6 +672,173 @@
       };
     }
 
+    // لقطات هذه السيارة بترتيب السجل، ومع كل لقطة ما مُسح بعدها
+    function clearSessions(maskedVin, simulated) {
+      const sessions = [];
+      const mine = audit
+        .rows()
+        .filter((r) => r.maskedVin === maskedVin && r.simulated === simulated);
+      mine.forEach((r, i) => {
+        if (r.event === "SNAPSHOT") {
+          const at = r.note.indexOf(SNAPSHOT_PREFIX);
+          const text = at >= 0 ? storage.getItem(r.note.slice(at).trim()) : null;
+          sessions.push({ time: r.time, text, cleared: new Set(), unsure: new Set() });
+          return;
+        }
+        const s = sessions[sessions.length - 1];
+        if (!s) return;
+        const next = mine[i + 1];
+        if (r.event === "RESULT" && r.reply.startsWith("ACCEPTED")) s.cleared.add(r.unit);
+        else if (r.event === "RESULT" && r.reply.startsWith("NO_ANSWER")) s.unsure.add(r.unit);
+        else if (r.event === "INTENT" && !(next && ["RESULT", "BLOCKED"].includes(next.event))) s.unsure.add(r.unit);
+      });
+      return sessions.filter((s) => s.text);
+    }
+
+    // آخر لقطة مسح بعدها التطبيق شيئاً، فإن لم يمسح قط فآخر لقطة
+    function findBaseline(maskedVin, simulated) {
+      const sessions = clearSessions(maskedVin, simulated);
+      const base =
+        sessions.filter((s) => s.cleared.size + s.unsure.size > 0).pop() || sessions[sessions.length - 1];
+      if (!base) return null;
+      const codes = new Map();
+      const unread = [];
+      for (const line of base.text.split("\n")) {
+        const [tag, a, code, labels] = line.trim().split("|");
+        if (tag === "UNREAD") unread.push(a.slice(0, 3));
+        if (tag !== "CODE" || code === "P1000" || labels === "permanent") continue;
+        codes.set(a, (codes.get(a) || []).concat(code));
+      }
+      // لقطات v0.6.0 بلا سطور CODE، ولقطة لا أكواد فيها لا يُقاس عليها إصلاح
+      return codes.size > 0 ? Object.assign({ codes, unread }, base) : null;
+    }
+
+    /**
+     * فحص ما بعد الإصلاح (أصله Guided.afterRepair، مع تشدد Karaji 0.4). قراءة فقط، ويعمل والوضع مقفل.
+     * لا يُرجع PASS مع تحذير محفوظ أو وحدة غير مقروءة أو جاهزية ناقصة أو قراءة حية خارج حدها.
+     */
+    function afterRepairCheck(scan, { simulated = false, savedWarnings = [], driverFlags = {} } = {}) {
+      const rank = { PASS: 0, CHECK: 1, INCONCLUSIVE: 2, FAIL: 3 };
+      const found = [];
+      const figures = [];
+      const raise = (level, text) => found.push({ level, text });
+      const join = (list) => (list.length > 0 ? list.join("، ") : "لا يوجد");
+      const units = scan.codesResult.units;
+      const base = scan.car.maskedVin ? findBaseline(scan.car.maskedVin, simulated) : null;
+
+      if (scan.unread.length > 0) {
+        raise("CHECK", `لم يُقرأ: ${join(scan.unread)}. فأكوادها غير معروفة، وليست صفراً.`);
+      }
+
+      if (!base) {
+        raise(
+          "INCONCLUSIVE",
+          scan.car.maskedVin
+            ? "لا توجد على هذا الهاتف لقطة ما قبل المسح فيها أكواد لهذه السيارة، فلا شيء يُقارن به. المذكور هنا هو المخزن الآن فقط."
+            : "رقم الشاصي غير مقروء، فلا يُعرف أي لقطة تخص هذه السيارة. المذكور هنا هو المخزن الآن فقط."
+        );
+      } else {
+        const gone = [];
+        const back = [];
+        const kept = [];
+        const added = [];
+        const unknown = [];
+        for (const [addr, before] of base.codes) {
+          const u = units.find((x) => x.addr === addr);
+          const now = u && u.answeredAny ? faultCodes(u) : [];
+          for (const c of before) {
+            if (now.includes(c)) (base.cleared.has(addr) ? back : kept).push(`${addr} ${c}`);
+            // القراءة الناقصة لا تُثبت زوال كود
+            else (unitFullyRead(u) ? gone : unknown).push(`${addr} ${c}`);
+          }
+        }
+        for (const u of units) {
+          if (base.unread.includes(u.addr)) continue; // لم تُقرأ يومها، فلا يُعرف الجديد فيها من القديم
+          const before = base.codes.get(u.addr) || [];
+          for (const c of faultCodes(u)) if (!before.includes(c)) added.push(`${u.addr} ${c}`);
+        }
+        const when = `${base.time.slice(0, 16).replace("T", " ")} UTC`;
+        figures.push(`المقارنة بلقطة ${when}.`);
+        figures.push(
+          base.cleared.size > 0
+            ? `الوحدات التي مسحها التطبيق بعدها: ${join([...base.cleared])}.`
+            : "لم يثبت أن التطبيق مسح شيئاً بعدها، ولا يعلم ما مُسح بجهاز آخر."
+        );
+        if (base.unsure.size > 0) figures.push(`أُرسل المسح ولم يُعرف مصيره: ${join([...base.unsure])}.`);
+        figures.push(`زال: ${join(gone)}.`);
+        figures.push(`عاد بعد المسح: ${join(back)}.`);
+        if (kept.length > 0) figures.push(`باقٍ ولم يثبت أن التطبيق مسحه: ${join(kept)}.`);
+        if (unknown.length > 0) figures.push(`غير مقروء الآن، فلا يُقال زال: ${join(unknown)}.`);
+        figures.push(`ظهر بعد اللقطة: ${join(added)}.`);
+        if (back.length > 0) {
+          raise("FAIL", `مُسحت ثم عادت: ${join(back)}. العطل قائم، فالإصلاح لم يعالجه أو لم يكن هو السبب.`);
+        }
+        if (added.length > 0) raise("CHECK", `أكواد لم تكن في اللقطة: ${join(added)}.`);
+      }
+
+      // كل كود مخزن الآن يمنع النجاح، سواء دخل المقارنة أم لا
+      for (const u of units) {
+        for (const e of faultEntries(u)) {
+          const ex = Engine.explainDtc(e.code);
+          const level = ex ? ex.driveLevel : (e.info && e.info.level === "urgent") || e.code.startsWith("C") ? 3 : 2;
+          const present = Engine.presentNowStatus(e.status);
+          const state = present ? "حاضر الآن" : "مخزن الآن";
+          const advice = level >= 4 ? " لا تقُد السيارة." : level === 3 ? " يلزمه كراج." : "";
+          raise(level >= 3 || present ? "FAIL" : "CHECK", `${e.code} ${state} في ${u.addr}.${advice}`);
+        }
+      }
+      const permanent = units.flatMap((u) => u.entries.filter(permanentOnly).map((e) => `${u.addr} ${e.code}`));
+      if (permanent.length > 0) {
+        figures.push(`في القائمة الدائمة وحدها: ${join(permanent)}. تمحوها السيارة بنفسها، ولا تُعدّ عائدة.`);
+      }
+
+      const rd = scan.readiness;
+      if (!rd || rd.monitors.length === 0) {
+        raise("CHECK", "الجاهزية ولمبة المحرك غير مقروءتين.");
+      } else {
+        const pending = rd.monitors.filter((m) => !m.done).map((m) => m.name);
+        figures.push(`الفحوص الذاتية المكتملة: ${rd.monitors.length - pending.length} من ${rd.monitors.length}.`);
+        if (rd.mil) raise("CHECK", "لمبة المحرك مضاءة حسب كمبيوتر المحرك.");
+        if (pending.length > 0) {
+          raise("CHECK", `لم تكتمل الفحوص الذاتية (${join(pending)}). قد يعود الكود بعد أيام من القيادة المتنوعة، فأعد هذا الفحص بعدها.`);
+        }
+      }
+
+      if (savedWarnings.length > 0) {
+        raise("CHECK", `للسيارة تحذيرات محفوظة لم يؤكَّد إصلاحها: ${join(savedWarnings.map((w) => w.code || w.title))}.`);
+      }
+
+      // القراءات الحية وملاحظات السائق وحدها، لأن الأكواد والجاهزية ذُكرت أعلاه
+      if (!scan.live || Engine.batteryUnreadable(scan.live)) {
+        raise("CHECK", "قراءات بطارية الهايبرد غير مقروءة، فحالتها غير معروفة.");
+      }
+      for (const f of Engine.analyzeFindings([], scan.live, [], driverFlags, [], null).findings) {
+        if (f.confidence !== "نقص قراءة") raise("CHECK", `${f.title}.`);
+      }
+
+      const beforeCodes = base ? [...base.codes.values()].flat() : [];
+      if (beforeCodes.includes("P0AA7") || beforeCodes.includes("P0AA6")) {
+        figures.push("غياب كود العزل لا يثبت سلامة العزل. يثبتها قياسه بجهاز Megger عند مختص هايبرد.");
+      }
+
+      found.sort((x, y) => rank[y.level] - rank[x.level]);
+      const level = found.length > 0 ? found[0].level : "PASS";
+      const label = {
+        PASS: "لم يعد أي كود، والفحوص الذاتية مكتملة",
+        CHECK: "لا يُحكم بنجاح الإصلاح بعد",
+        INCONCLUSIVE: "لا يمكن الحكم: لا لقطة صالحة للمقارنة",
+        FAIL: "لم ينجح: في السيارة أكواد تمنع الحكم بالإصلاح"
+      }[level];
+      const reasons = found.map((x) => x.text);
+      const text = [
+        `=== فحص ما بعد الإصلاح${simulated ? " (محاكي)" : ""} ===`,
+        `النتيجة: ${label}`,
+        ...reasons.map((r) => `- ${r}`),
+        ...figures.map((f) => `  ${f}`)
+      ].join("\n");
+      return { level, label, reasons, figures, text };
+    }
+
     // جملة تُذكر في سؤال «تم إصلاحها» وفي تقرير الميكانيكي
     function lastClearNote(maskedVin) {
       const last = audit.lastClear(maskedVin);
@@ -700,6 +867,7 @@
       prepareClearPlan,
       confirmClearTicket,
       executeClearTicket,
+      afterRepairCheck,
       lastClearNote,
       snapshotKeys,
       readSnapshot: (key) => (key.startsWith(SNAPSHOT_PREFIX) ? storage.getItem(key) : null),
