@@ -549,6 +549,12 @@ async function main() {
   const fP0AA7 = realDec31Analysis.findings.find((f) => f.title.startsWith("P0AA7"));
   const fP1A10 = realDec31Analysis.findings.find((f) => f.title.startsWith("P1A10"));
   ok(fP0A1F && fP0A1F.why.includes("مخزن من قبل وغير حاضر"), "تغليب حالة 745 الحقيقية (0x20 مخزن سابقاً) للكود P0A1F على حشو 7E0 (0xFF)");
+  {
+    const res = Engine.analyzeFindings([{ addr: "7E0", code: "P1A0C", status: 0xff, info: DtcDb.lookupDtc("P1A0C") }], scanClean.live, [], {}, [], scanClean.readiness);
+    const f = res.findings.find((x) => x.title.startsWith("P1A0C"));
+    ok(f && f.level === 4 && f.drive.includes("لا تقُد") && f.why.includes("لا يُعرف") && !f.why.includes("حاضر في هذه اللحظة"), "P1A0C: شرح ومستوى 4 كما في المرجع، ولا يُدّعى حضوره");
+    ok(DtcDb.combinedCodeAdvice(["P1A0C"]).some((x) => x.includes("السبب الأصلي")), "P1A0C نتيجة حماية لا قطعة تالفة");
+  }
   ok(fP0AA7 && fP0AA7.why.includes("العطل حاضر في هذه اللحظة"), "بقاء P0AA7-60 حاضراً في هذه اللحظة");
   ok(fP1A10 && !fP1A10.why.includes("العطل حاضر في هذه اللحظة"), "عدم الادعاء بأن P1A10-FF حاضر اللحظة والبطارية تعمل");
   ok(fP1A10.why.includes("لا يُعرف") && fP1A10.title.includes("سجّل"), "P1A10-FF: سُجّل، ولا يُعرف أحاضر هو");
