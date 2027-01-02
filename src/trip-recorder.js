@@ -71,7 +71,10 @@
     { key: "total_trim", label: "مجموع تصحيح الوقود (%)", csv: "Total fuel trim (%)", digits: 1 },
     { key: "maf", label: "تدفق الهواء MAF (غ/ث)", csv: "MAF (g/s)", digits: 2 },
     { key: "lambda", label: "نسبة الخليط (Lambda)", csv: "A/F sensor lambda", digits: 3 },
-    { key: "throttle", label: "فتحة الدعسة (%)", csv: "Throttle (%)", digits: 1 },
+    { key: "pedal", label: "دعسة البنزين (%)", csv: "Accelerator pedal D (%)", digits: 1 },
+    { key: "pedal_e", label: "دعسة البنزين، الحساس الثاني (%)", csv: "Accelerator pedal E (%)", digits: 1 },
+    { key: "throttle_cmd", label: "فتحة الثروتل المطلوبة (%)", csv: "Commanded throttle (%)", digits: 1 },
+    { key: "throttle", label: "فتحة الثروتل الفعلية (%)", csv: "Throttle (%)", digits: 1 },
     { key: "aux_v", label: "فولتية 12V (V)", csv: "12V battery voltage (V)", digits: 2 },
     { key: "mil_km", label: "مسافة لمبة المحرك (كم)", csv: "Distance with MIL on (km)", digits: 0 },
     { key: "soc", label: "شحن بطارية الهايبرد (%)", csv: "Battery charge (state of charge) (%)", digits: 1 },
@@ -97,9 +100,24 @@
     0x07, // LTFT
     0x10, // MAF
     0x24, // Lambda
+    0x49, // الدعسة والمطلوبة والفعلية متتالية، لتتقارب أزمنتها
+    0x4a,
+    0x4c,
     0x11, // Throttle
     0x42, // 12V
     0x21  // MIL distance
+  ];
+
+  // الوضع السريع: أقل القراءات، لالتقاط لحظة ضعف العزم
+  const FAST_PIDS_7E0 = [0x0d, 0x0c, 0x49, 0x4c, 0x11];
+  const FAST_KEYS = ["speed_kmh", "speed_mph", "rpm", "pedal", "throttle_cmd", "throttle", "pack_v", "mod_delta", "dis_lim"];
+
+  // قراءات SAE J1979 قياسية (A * 100 / 255). قد لا تدعمها السيارة
+  const THROTTLE_PIDS = [
+    { pid: 0x49, key: "pedal", name: "دعسة البنزين" },
+    { pid: 0x4a, key: "pedal_e", name: "دعسة البنزين، الحساس الثاني" },
+    { pid: 0x4c, key: "throttle_cmd", name: "فتحة الثروتل المطلوبة" },
+    { pid: 0x11, key: "throttle", name: "فتحة الثروتل الفعلية" }
   ];
 
   function u16(d, i = 0) {
@@ -190,6 +208,9 @@
       case 0x24:
         return t.length >= 2 ? (u16(t, 0) * 2.0) / 65536.0 : null;
       case 0x11:
+      case 0x49:
+      case 0x4a:
+      case 0x4c:
         return (t[0] * 100.0) / 255.0;
       case 0x42:
         return t.length >= 2 ? u16(t, 0) / 1000.0 : null;
@@ -200,21 +221,104 @@
     }
   }
 
-  async function readOneTripSample(elm, supportedSet, elapsedSec, sampleNum) {
+  async function read7E0Pid(elm, pid) {
+    const reply = await elm.query("01" + pid.toString(16).toUpperCase().padStart(2, "0"), 2800);
+    const at = findHeader(reply, [0x41, pid]);
+    // الصفر هنا قراءة صحيحة (المحرك مطفأ في وضع الكهرباء)، فلا يُعامل كرد فارغ
+    const val = at < 0 ? null : decode7E0Pid(pid, reply.slice(at + 2));
+    return Number.isFinite(val) ? val : null;
+  }
+
+  /**
+   * أتجيب السيارة عن الدعسة والمطلوبة؟ قد تجيب الوحدة عن قراءة لم تعلنها في قائمتها، فتُسأل مباشرة مرة.
+   * الحالة: true تُقرأ، وfalse غير مدعومة، وnull لم تُقرأ القائمة ولم تجب.
+   */
+  async function probeThrottlePids(elm, supportedSet) {
+    const state = {};
+    const listRead = supportedSet.size > 0;
+    await elm.setEcu("7E0");
+    for (const { pid, key } of THROTTLE_PIDS) {
+      if (supportedSet.has(pid)) {
+        state[key] = true;
+        continue;
+      }
+      const answered = (await read7E0Pid(elm, pid)) !== null;
+      if (answered && listRead) supportedSet.add(pid);
+      state[key] = answered ? true : listRead ? false : null;
+    }
+    return state;
+  }
+
+  /**
+   * فحص قصير والسيارة واقفة: أتجيب عن الدعسة والمطلوبة، وأتتغير القراءة مع القدم؟ قراءة فقط ولا حكم فيه.
+   * يتوقف إن تحركت السيارة، ولا يبدأ إن لم تُقرأ السرعة.
+   */
+  async function checkThrottleReadings(elm, opts = {}) {
+    const { onReady = () => {}, durationSec = 15, maxRounds = Infinity, nowFn = () => Date.now() } = opts;
+    const assertParked = async () => {
+      const speed = await read7E0Pid(elm, 0x0d);
+      if (speed === null) throw new Error("السرعة غير مقروءة، فلم يُجرَ الفحص. افتح السويتش على ON وأعد المحاولة.");
+      if (speed > 0) throw new Error("السيارة تتحرك. هذا الفحص للوقوف على P فقط.");
+    };
+    const supported = await querySupported01(elm);
+    await assertParked();
+    onReady();
+    const items = THROTTLE_PIDS.map((p) => ({
+      ...p,
+      listed: supported.size > 0 ? supported.has(p.pid) : null,
+      count: 0,
+      min: null,
+      max: null
+    }));
+    const endMs = nowFn() + durationSec * 1000;
+    let rounds = 0;
+    do {
+      for (const it of items) {
+        // ما لم تعلنه ولم يجب في أول جولتين لا يُعاد سؤاله
+        if (rounds >= 2 && it.count === 0 && it.listed !== true) continue;
+        const val = await read7E0Pid(elm, it.pid);
+        if (val === null) continue;
+        it.count += 1;
+        it.min = it.min === null ? val : Math.min(it.min, val);
+        it.max = it.max === null ? val : Math.max(it.max, val);
+      }
+      rounds += 1;
+      await assertParked();
+    } while (rounds < maxRounds && nowFn() < endMs);
+    return { rounds, items };
+  }
+
+  function throttleCheckText(res) {
+    const lines = res.items.map((it) => {
+      if (it.count === 0) {
+        return `${it.name}: ${it.listed === false ? "غير مدعومة في سيارتك" : "غير مقروءة (لم تجب السيارة)"}`;
+      }
+      const moved = it.max - it.min >= 5;
+      const range = moved ? `من ${it.min.toFixed(1)}% إلى ${it.max.toFixed(1)}%` : `${it.max.toFixed(1)}% ولم تتغير`;
+      return `${it.name}: تجيب، ${range}`;
+    });
+    const pedals = res.items.filter((it) => it.key.startsWith("pedal") && it.count > 0);
+    if (pedals.length > 0 && pedals.every((it) => it.max - it.min < 5)) {
+      lines.push("لم تتغير قراءة الدعسة. أعد الفحص ودسها إلى آخرها ببطء، فإن بقيت على حالها فأرسل هذه النتيجة.");
+    }
+    lines.push("هذا يبيّن أتُقرأ القيم أم لا، ولا يحكم على الثروتل: قد لا يتحرك والسويتش على ON، والمقاييس الثلاثة ليست واحدة.");
+    return lines.join("\n");
+  }
+
+  async function readOneTripSample(elm, supportedSet, elapsedSec, sampleNum, fast = false) {
     const clock = clockStr(); // وقت بدء العينة، كي يوافق عمود time_s ولو توقفت القراءة في وسطها
     const v = {};
     for (const col of TRIP_COLUMNS) v[col.key] = null;
 
     await elm.setEcu("7E0");
-    for (const pid of TRIP_PIDS_7E0) {
-      if (supportedSet && supportedSet.size > 0 && !supportedSet.has(pid)) continue;
-      const hex = pid.toString(16).toUpperCase().padStart(2, "0");
-      const reply = await elm.query("01" + hex, 2800);
-      const at = findHeader(reply, [0x41, pid]);
-      // الصفر هنا قراءة صحيحة (المحرك مطفأ في وضع الكهرباء)، فلا يُعامل كرد فارغ
-      const tail = at < 0 ? null : reply.slice(at + 2);
-      const val = decode7E0Pid(pid, tail);
-      if (val === null || !Number.isFinite(val)) continue;
+    const listRead = Boolean(supportedSet && supportedSet.size > 0);
+    let pids = fast ? FAST_PIDS_7E0 : TRIP_PIDS_7E0;
+    // الحساس الثاني للدعسة بديل في الوضع السريع إن لم يُدعم الأول
+    if (fast && listRead && !supportedSet.has(0x49)) pids = pids.map((p) => (p === 0x49 ? 0x4a : p));
+    for (const pid of pids) {
+      if (listRead && !supportedSet.has(pid)) continue;
+      const val = await read7E0Pid(elm, pid);
+      if (val === null) continue;
 
       if (pid === 0x0d) {
         v.speed_kmh = val;
@@ -226,6 +330,9 @@
       else if (pid === 0x07) v.ltft = val;
       else if (pid === 0x10) v.maf = val;
       else if (pid === 0x24 && val > 0.2 && val < 5.0) v.lambda = val;
+      else if (pid === 0x49) v.pedal = val;
+      else if (pid === 0x4a) v.pedal_e = val;
+      else if (pid === 0x4c) v.throttle_cmd = val;
       else if (pid === 0x11) v.throttle = val;
       else if (pid === 0x42 && val >= 6 && val <= 17.5) v.aux_v = val;
       else if (pid === 0x21) v.mil_km = val;
@@ -235,13 +342,18 @@
       v.total_trim = v.stft + v.ltft;
     }
 
+    const done = () => ({ n: sampleNum, t: Number(elapsedSec.toFixed(2)), clock, values: v });
+
     if (elm.can11) {
       // 745: كمبيوتر بطارية الهايبرد تحت الحمل
       await elm.setEcu("745");
-      let t = extractTail(await elm.query("224923", 3000), [0x62, 0x49, 0x23]);
-      if (t && t.length >= 2) {
-        const soc = (u16(t, 0) * 100.0) / 65536.0;
-        if (soc >= 0 && soc <= 100) v.soc = soc;
+      let t = null;
+      if (!fast) {
+        t = extractTail(await elm.query("224923", 3000), [0x62, 0x49, 0x23]);
+        if (t && t.length >= 2) {
+          const soc = (u16(t, 0) * 100.0) / 65536.0;
+          if (soc >= 0 && soc <= 100) v.soc = soc;
+        }
       }
 
       t = extractTail(await elm.query("22490B", 3000), [0x62, 0x49, 0x0b]);
@@ -257,26 +369,30 @@
       }
 
       // ملاحظة: 22A914 مسقط تلقائياً بعد رفضين كما في Karaji 0.4 لتسريع العينة
-      if (elm.refused22A914Count < 2) {
+      if (!fast && elm.refused22A914Count < 2) {
         const rBt = await elm.query("22A914", 2500);
         if (rBt && rBt.length >= 2 && rBt[0] === 0x7f && rBt[1] === 0x22) {
           elm.refused22A914Count += 1;
         }
       }
 
-      t = extractTail(await elm.query("224911", 3000), [0x62, 0x49, 0x11]);
-      if (t && t.length >= 2) {
-        const mt = Engine.decodeModuleTemps(t);
-        if (mt.max > -40 && mt.max <= 100) v.mod_tmax = mt.max;
-        if (mt.avg > -40 && mt.avg <= 100) v.mod_tavg = mt.avg;
-        if (mt.min > -40 && mt.min <= 100) v.mod_tmin = mt.min;
-      }
+      if (!fast) {
+        t = extractTail(await elm.query("224911", 3000), [0x62, 0x49, 0x11]);
+        if (t && t.length >= 2) {
+          const mt = Engine.decodeModuleTemps(t);
+          if (mt.max > -40 && mt.max <= 100) v.mod_tmax = mt.max;
+          if (mt.avg > -40 && mt.avg <= 100) v.mod_tavg = mt.avg;
+          if (mt.min > -40 && mt.min <= 100) v.mod_tmin = mt.min;
+        }
 
-      t = extractTail(await elm.query("22A912", 3000), [0x62, 0xa9, 0x12]);
-      if (t && t.length >= 1 && t[0] * 0.5 <= 127.5) v.chg_lim = t[0] * 0.5;
+        t = extractTail(await elm.query("22A912", 3000), [0x62, 0xa9, 0x12]);
+        if (t && t.length >= 1 && t[0] * 0.5 <= 127.5) v.chg_lim = t[0] * 0.5;
+      }
 
       t = extractTail(await elm.query("22A90F", 3000), [0x62, 0xa9, 0x0f]);
       if (t && t.length >= 1 && t[0] * 0.5 <= 127.5) v.dis_lim = t[0] * 0.5;
+
+      if (fast) return done();
 
       // 7E1: القير الهجين وحرارة تبريد الإلكترونيات MECS
       await elm.setEcu("7E1");
@@ -313,12 +429,7 @@
       }
     }
 
-    return {
-      n: sampleNum,
-      t: Number(elapsedSec.toFixed(2)),
-      clock,
-      values: v
-    };
+    return done();
   }
 
   // معادلة fuel_check_plan.md: litres = maf * dt / (14.7 * lambda) / 745
@@ -430,6 +541,9 @@
     if (v.pack_v !== null) parts.push(`جهد البطارية ${v.pack_v.toFixed(1)}V`);
     if (v.mod_delta !== null) parts.push(`فرق المجموعات ${v.mod_delta.toFixed(2)}V`);
     if (v.dis_lim !== null) parts.push(`حد التفريغ ${v.dis_lim.toFixed(0)}A`);
+    for (const [name, key] of [["الدعسة", "pedal"], ["الثروتل المطلوبة", "throttle_cmd"], ["الثروتل الفعلية", "throttle"]]) {
+      if (typeof v[key] === "number") parts.push(`${name} ${v[key].toFixed(0)}%`);
+    }
     if (v.mect !== null) parts.push(`حرارة MECS ${Math.round(v.mect)}°C`);
     if (v.ect !== null) parts.push(`حرارة المحرك ${Math.round(v.ect)}°C`);
     return parts.join("، ");
@@ -445,18 +559,24 @@
         .replace(/\s*[\r\n]+\s*/g, " / ")
         .trim();
       this.watchParked = Boolean(opts.watchParked);
+      this.fast = Boolean(opts.fast);
+      // فحص الأكواد يوقف القراءات نحو 4 ثوان، فيقتصر الوضع السريع على البداية والنهاية
       this.codeEverySec =
         typeof opts.codeEverySec === "number"
           ? opts.codeEverySec
-          : this.watchParked
-            ? 15
-            : 60;
+          : this.fast
+            ? 0
+            : this.watchParked
+              ? 15
+              : 60;
       this.samplePauseMs =
         typeof opts.samplePauseMs === "number"
           ? opts.samplePauseMs
-          : this.watchParked
-            ? 1200
-            : 150;
+          : this.fast
+            ? 0
+            : this.watchParked
+              ? 1200
+              : 150;
       this.maxSamples = opts.maxSamples || 0; // للاختبارات الآلية إن حُدّد
       this.onUpdate = opts.onUpdate || (() => {});
       this.onEvent = opts.onEvent || (() => {});
@@ -484,6 +604,7 @@
       this.engineRunSeconds = 0;
       this.auxAlertLimit = Infinity; // أدنى حد 12V نُبّه إليه، فلا يتكرر التنبيه نفسه
       this.lambdaSupported = null; // null = لم تُقرأ قائمة القراءات المدعومة
+      this.throttleSupport = {};
     }
 
     elapsedSec() {
@@ -529,6 +650,13 @@
         const lbl = m.label ? `علامة ${this.markersCount}: ${m.label}` : `علامة السائق رقم ${this.markersCount}`;
         this._pushEvent(m.t, "marker", lbl, latestSample);
       }
+    }
+
+    // الوضع السريع لا يقرأ الشحن ولا الحرارة أثناء السير، فتُسجَّل قراءة كاملة قبله وبعده
+    async _pushFullReading(supportedSet, when) {
+      const full = await readOneTripSample(this.elm, supportedSet, this.elapsedSec(), 0);
+      const empty = isSampleEmpty(full);
+      this._pushEvent(full.t, "full_reading", `قراءة كاملة ${when}${empty ? ": غير مقروءة" : ""}`, empty ? null : full);
     }
 
     async _compareCodesWithDoubleCheck(currentCodesRes, whenSuffix, latestSample) {
@@ -634,6 +762,7 @@
         carKey: "car_default"
       };
       const rawLog = [];
+      let supportedSet = new Set();
       this.elm.rawRecorder = (ecu, cmd, hex) => {
         const safeHex = cmd === "0902" ? "[VIN_REDACTED_FOR_PRIVACY]" : hex;
         rawLog.push(`${ecu},${cmd},${safeHex}`);
@@ -641,8 +770,9 @@
 
       try {
         carIdentity = await Engine.readCarIdentity(this.elm);
-        const supportedSet = await querySupported01(this.elm);
+        supportedSet = await querySupported01(this.elm);
         if (supportedSet.size > 0) this.lambdaSupported = supportedSet.has(0x24);
+        this.throttleSupport = await probeThrottlePids(this.elm, supportedSet);
 
         // 1. قراءة الأكواد في بداية الرحلة قبل التحرك
         this.startCodesResult = await Engine.readAllFaultCodes(this.elm);
@@ -665,6 +795,8 @@
           );
         }
 
+        if (this.fast) await this._pushFullReading(supportedSet, "قبل السير");
+
         let nextCodeCheckSec = this.codeEverySec > 0 ? this.elapsedSec() + this.codeEverySec : Infinity;
         let sampleNum = 0;
         let prevSampleTimeSec = null;
@@ -673,7 +805,7 @@
         // 2. حلقة التسجيل المستمر أثناء السير
         while (this.stopRequestedCount === 0) {
           const tSample = this.elapsedSec();
-          const sample = await readOneTripSample(this.elm, supportedSet, tSample, sampleNum + 1);
+          const sample = await readOneTripSample(this.elm, supportedSet, tSample, sampleNum + 1, this.fast);
 
           if (isSampleEmpty(sample)) {
             consecutiveEmpty += 1;
@@ -731,6 +863,7 @@
             }
             this.onUpdate({
               sample,
+              fast: this.fast,
               samplesCount: this.samples.length,
               elapsedSec: sample.t,
               distanceKm: this.distanceKm,
@@ -789,8 +922,9 @@
               this.samples[this.samples.length - 1] || null
             );
           }
+          if (this.fast && this.stopRequestedCount < 2) await this._pushFullReading(supportedSet, "بعد التوقف عن التسجيل");
         } catch (err) {
-          this.endCodesNote = `تعذرت قراءة أكواد نهاية الرحلة: ${err.message || err}`;
+          if (!this.endCodesResult) this.endCodesNote = `تعذرت قراءة أكواد نهاية الرحلة: ${err.message || err}`;
         }
       }
 
@@ -805,6 +939,8 @@
         car: carIdentity,
         note: this.note,
         watchParked: this.watchParked,
+        fast: this.fast,
+        throttleSupport: this.throttleSupport,
         samples: this.samples,
         events: this.events,
         markersCount: this.markersCount,
@@ -822,6 +958,31 @@
     }
   }
 
+  /**
+   * العينات التي تُقابل فيها الدعسة بالثروتل. «القدم مرفوعة» تقدير: دعسة قرب أدنى ما سُجّل في الرحلة،
+   * بشرط أن يكون فيها دوس ظاهر، لأن قراءة الدعسة المرفوعة ليست صفراً بالضرورة.
+   */
+  function throttleMoments(samples) {
+    const pick = (key, sign, list = samples) =>
+      list.reduce((best, s) => {
+        if (typeof s.values[key] !== "number") return best;
+        return !best || sign * (s.values[key] - best.values[key]) > 0 ? s : best;
+      }, null);
+    const pedalKey = samples.some((s) => typeof s.values.pedal === "number") ? "pedal" : "pedal_e";
+    const low = pick(pedalKey, -1);
+    const high = pick(pedalKey, 1);
+    const pressed = high && high.values[pedalKey] - low.values[pedalKey] >= 5;
+    const lifted = pressed
+      ? pick("throttle", 1, samples.filter((s) => typeof s.values[pedalKey] === "number" && s.values[pedalKey] <= low.values[pedalKey] + 2))
+      : null;
+    return [
+      ["أدنى حد تفريغ", pick("dis_lim", -1)],
+      ["أكبر فرق مجموعات", pick("mod_delta", 1)],
+      ["أكبر دعسة", pressed ? high : null],
+      ["أوسع ثروتل والقدم مرفوعة (تقديراً)", lifted]
+    ].filter(([, s]) => s);
+  }
+
   // ---- بناء التقرير التشخيصي الحركي الكامل وملف CSV للرحلة ----
 
   function buildCompletedTripRecord(data) {
@@ -832,6 +993,8 @@
       car,
       note,
       watchParked,
+      fast = false,
+      throttleSupport = {},
       samples,
       events,
       markersCount,
@@ -1014,7 +1177,7 @@
     ].filter(Boolean);
     const limitsText = tripLimits.length > 0 ? `، و${tripLimits.join("، و")}` : "";
 
-    if (!socStat && !mdStat && !btMax) {
+    if (!socStat && !mdStat && !btMax && !colStats.dis_lim) {
       loadWarnings.push(
         "لم تُسجّل قراءات من كمبيوتر بطارية الهايبرد (745) في هذه الرحلة؛ لا يمكن الحكم على توازن خلايا البطارية تحت الحمل."
       );
@@ -1040,6 +1203,7 @@
       if (minLim < LIMITS.LIMIT_LOW) {
         const at = lowestLimSample.values;
         const kind = at.chg_lim === minLim ? "الشحن" : "التفريغ";
+        const unknownWhy = typeof at.mod_tmin !== "number" || typeof at.soc !== "number";
         const cold = typeof at.mod_tmin === "number" && at.mod_tmin < LIMITS.BATT_COLD;
         const full = at.soc >= 65;
         const where = `عند الثانية ${lowestLimSample.t}: ${summarizeNearestSample(lowestLimSample)}`;
@@ -1051,7 +1215,11 @@
           );
         } else {
           loadWarnings.push(
-            `خفّض كمبيوتر البطارية حد تيار ${kind} المسموح إلى ${minLim.toFixed(1)} أمبير (${where}). لا تفسّره برودة مقروءة ولا شحن مرتفع: السيارة تحمي البطارية وتحدّ من عزم الهايبرد.`
+            `خفّض كمبيوتر البطارية حد تيار ${kind} المسموح إلى ${minLim.toFixed(1)} أمبير (${where}). ${
+              unknownWhy
+                ? "لم تُقرأ حرارة البطارية وشحنها معاً لحظتها، فلا يُعرف أتفسّره برودة أو شحن مرتفع أم لا."
+                : "لا تفسّره برودة مقروءة ولا شحن مرتفع: السيارة تحمي البطارية وتحدّ من عزم الهايبرد."
+            }`
           );
         }
       }
@@ -1193,7 +1361,7 @@
       [phases.cold, colStats.ect ? "قبل بلوغ المحرك 75°C" : "حرارة المحرك غير مقروءة، فلا يُفصل الإحماء"],
       [phases.warm, "بعد بلوغ المحرك 75°C"]
     ]) {
-      if (p.rpmRead === 0) continue;
+      if (fast || p.rpmRead === 0) continue; // الوضع السريع لا يقرأ الهواء ولا حرارة المحرك
       const use =
         p.km >= 0.5 && p.litres > 0.01
           ? `الاستهلاك نحو ${(p.km / p.litres).toFixed(1)} كم/لتر (${p.km.toFixed(2)} كم بوقود ${p.litres.toFixed(2)} لتر)`
@@ -1204,6 +1372,12 @@
     }
     if (colStats.ect && colStats.ect.max < LIMITS.WARM_ENGINE_C) {
       plainFacts.push("لم يبلغ المحرك 75°C، فأرقام الدوران والاستهلاك كلها من طور الإحماء، ولا تمثل صرف السيارة المعتاد.");
+    }
+
+    if (fast) {
+      plainFacts.push(
+        "الوضع السريع لا يطلب الوقود ولا الحرارات ولا 12V أثناء السير، ولا يفحص الأكواد إلا في البداية والنهاية. خلوّ التقرير منها ليس سلامة."
+      );
     }
 
     // استهلاك الوقود المحسوب من المحرك لهذه الرحلة
@@ -1239,7 +1413,7 @@
     reportLines.push(`بداية الرحلة: ${startedIso} | نهاية الرحلة: ${endedIso}`);
     reportLines.push(`السيارة: ${car.summary} (${car.maskedVin})`);
     reportLines.push(
-      `الوضع: ${watchParked ? "مراقبة متصلة أثناء الوقوف" : "تسجيل رحلة أثناء السير"} | المدة: ${Math.round(durationSec)} ثانية | العينات: ${samples.length} | العلامات: ${markersCount}`
+      `الوضع: ${watchParked ? "مراقبة متصلة أثناء الوقوف" : fast ? "تسجيل سريع أثناء السير (قراءات قليلة)" : "تسجيل رحلة أثناء السير"} | المدة: ${Math.round(durationSec)} ثانية | العينات: ${samples.length} | العلامات: ${markersCount}`
     );
     reportLines.push(
       `${gaps.length > 0 ? "المسافة المقيسة خارج الفجوات" : "المسافة المقطوعة"}: ${distanceMi.toFixed(2)} ميل (${distanceKm.toFixed(2)} كم)` +
@@ -1266,7 +1440,7 @@
       ["أعلى مجموع لتصحيح الوقود", maxTrimSample, "total_trim", 1, "%"]
     ]) {
       if (!s) {
-        reportLines.push(`  ${name}: غير مقروء`);
+        reportLines.push(`  ${name}: ${fast && !FAST_KEYS.includes(key) ? "لم يُطلب في الوضع السريع" : "غير مقروء"}`);
         continue;
       }
       const v = s.values;
@@ -1274,6 +1448,19 @@
         `  ${name}: ${v[key].toFixed(digits)} ${unit} عند الثانية ${s.t} (${s.clock}) | السرعة ${shown(v.speed_kmh, 0, "كم/س")} | الدوران ${shown(v.rpm, 0, "rpm")} | MAF ${shown(v.maf, 2, "غ/ث")} | الشحن ${shown(v.soc, 1, "%")}`
       );
     }
+
+    reportLines.push("");
+    reportLines.push("--- الدعسة والثروتل في اللحظات المهمة ---");
+    for (const [name, s] of throttleMoments(samples)) {
+      const v = s.values;
+      const pedal = typeof v.pedal === "number" ? v.pedal : v.pedal_e;
+      reportLines.push(
+        `  ${name}: الثانية ${s.t} (${s.clock}) | الدعسة ${shown(pedal, 1, "%")} | المطلوبة ${shown(v.throttle_cmd, 1, "%")} | الفعلية ${shown(v.throttle, 1, "%")} | الدوران ${shown(v.rpm, 0, "rpm")} | فرق المجموعات ${shown(v.mod_delta, 2, "V")} | حد التفريغ ${shown(v.dis_lim, 1, "A")}`
+      );
+    }
+    reportLines.push(
+      "  لا حكم هنا: مقاييس الثلاثة ليست واحدة، وتُقرأ تباعاً لا معاً، وكمبيوتر الهايبرد يحرّك الثروتل بغير مطابقة الدعسة. قابلها بتسجيل آخر في الظروف نفسها."
+    );
 
     reportLines.push("");
     reportLines.push("--- 2. أكواد الأعطال في البداية والنهاية ---");
@@ -1309,6 +1496,10 @@
     for (const col of TRIP_COLUMNS) {
       const st = colStats[col.key];
       if (!st) {
+        if (fast && !FAST_KEYS.includes(col.key)) continue;
+        if (THROTTLE_PIDS.some((p) => p.key === col.key)) {
+          reportLines.push(`  ${col.label}: ${throttleSupport[col.key] === false ? "غير مدعوم في كمبيوتر المحرك" : "غير مقروء"}`);
+        }
         if (col.key === "lambda") {
           reportLines.push(
             `  ${col.label}: ${lambdaSupported === false ? "غير مدعوم في كمبيوتر المحرك (0124)، فحُسب الوقود بخليط مثالي" : "غير مقروء"}`
@@ -1329,6 +1520,7 @@
       samplesCount: samples.length,
       markersCount,
       watchParked,
+      fast,
       note,
       carSummary: car.summary,
       maskedVin: car.maskedVin,
@@ -1357,6 +1549,8 @@
     TRIP_COLUMNS,
     TripSession,
     readOneTripSample,
+    checkThrottleReadings,
+    throttleCheckText,
     buildCompletedTripRecord
   };
 

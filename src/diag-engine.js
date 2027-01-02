@@ -12,7 +12,7 @@
     root.FordDtcDb ||
     (typeof require === "function" ? require("./dtc-db.js") : null);
 
-  const APP_VERSION = "0.6.3";
+  const APP_VERSION = "0.6.4";
 
   // ---- 1. حارس القراءة فقط (Read-Only Guard) ----
 
@@ -394,6 +394,8 @@
       const c = str.trim().toUpperCase();
       const healthy = this.profile === "healthy";
       const ov = this.simOverrides || {};
+      const pct = (val, dflt) =>
+        (typeof val === "number" ? Math.round((val * 255) / 100) : dflt).toString(16).toUpperCase().padStart(2, "0");
       let out = "OK";
       this._prompt = true;
       this.sent.push({ ecu: this.curEcu, cmd: c });
@@ -419,7 +421,7 @@
       } else if (this.curEcu === "7E0") {
         if (c === "0100") out = "4100BE3FB813";
         else if (c === "0120") out = "4120900FE011";
-        else if (c === "0140") out = "41407A1C0000";
+        else if (c === "0140") out = ov.noThrottlePids ? "41407A0C0000" : "41407ADC0000";
         else if (c === "0101") out = healthy ? "410100076500" : "410182076504";
         else if (c === "0104") {
           const ld = typeof ov.loadPct === "number" ? Math.round((ov.loadPct * 255) / 100) : 0x3a;
@@ -439,7 +441,10 @@
         else if (c === "0110") {
           const maf100 = typeof ov.mafGs === "number" ? Math.round(ov.mafGs * 100) : 0x0195;
           out = "4110" + Math.max(0, Math.min(65535, maf100)).toString(16).toUpperCase().padStart(4, "0");
-        } else if (c === "0111") out = "411126"; // 14.9%
+        } else if (c === "0111") out = "4111" + pct(ov.throttlePct, 0x26); // 14.9%
+        else if (c === "0149" && !ov.noThrottlePids) out = "4149" + pct(ov.pedalPct, 0x28);
+        else if (c === "014A" && !ov.noThrottlePids) out = "414A" + pct(ov.pedalPct, 0x28);
+        else if (c === "014C" && !ov.noThrottlePids) out = "414C" + pct(ov.throttleCmdPct, 0x24);
         else if (c === "0114") out = "41148C00"; // 0.70V
         else if (c === "0115") out = "411586FF"; // 0.67V
         else if (c === "0121") out = healthy ? "41210000" : "4121027F";

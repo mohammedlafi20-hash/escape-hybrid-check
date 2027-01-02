@@ -17,7 +17,7 @@
     href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="./index.css?v=0.6.3" />
+  <link rel="stylesheet" href="./index.css?v=0.6.4" />
 </head>
 <body>
   <!-- شريط التحذير الخطير المحفوظ لكل سيارة (يظهر في كل الصفحات ولا يزول إلا بعد الإصلاح) -->
@@ -41,7 +41,7 @@
     <div class="topbar-inner">
       <div class="app-brand">
         <h1>كراجي — فورد إسكيب الهجينة</h1>
-        <span class="app-brand-sub">إصدار v0.6.3 (وضع الميكانيكي المقفل)</span>
+        <span class="app-brand-sub">إصدار v0.6.4 (وضع الميكانيكي المقفل)</span>
       </div>
       <div class="topbar-actions">
         <span id="conn-badge" class="status-badge">غير متصل</span>
@@ -343,12 +343,22 @@
           <div id="awake-test-status" class="toast-line" role="status"></div>
         </details>
 
+        <details class="mechanic-details">
+          <summary>فحص قراءة الدعسة والثروتل واقفاً</summary>
+          <p class="muted-note">
+            يبيّن أتجيب سيارتك عن دعسة البنزين وفتحة الثروتل المطلوبة. السيارة على P وفرامل اليد مشدودة، والسويتش على ON والمحرك مطفأ: لا تجعلها READY، فقد يدور المحرك مع الدعسة.
+          </p>
+          <button id="btn-throttle-check" type="button" class="btn btn-secondary btn-sm">افحص القراءتين (نحو 20 ثانية)</button>
+          <div id="throttle-check-status" class="toast-line pre-line" role="status"></div>
+        </details>
+
         <div class="form-grid-2">
           <label class="field-group">
             <span class="field-label">وضع الفحص المتصل</span>
             <select id="select-trip-mode" class="select-input">
               <option value="drive">تسجيل رحلة أثناء السير (يفحص الأكواد كل 60 ثانية)</option>
               <option value="watch">مراقبة متصلة أثناء الوقوف (يفحص الأكواد كل 15 ثانية)</option>
+              <option value="fast">تسجيل سريع أثناء السير: الدعسة والثروتل والبطارية (الأكواد في البداية والنهاية)</option>
             </select>
           </label>
           <label class="field-group">
@@ -378,6 +388,7 @@
           <span id="trip-live-meta" class="status-badge ok">0 عينة | 0 ث</span>
         </div>
         <p id="trip-awake-status" class="error-line hidden" role="alert"></p>
+        <p id="trip-live-throttle" class="muted-note">الدعسة والثروتل: لم تُقرأ بعد</p>
 
         <div class="trip-big-grid">
           <div class="trip-big-tile">
@@ -1076,13 +1087,13 @@
     </div>
   </nav>
 
-  <script src="./src/dtc-db.js?v=0.6.3"></script>
-  <script src="./src/diag-engine.js?v=0.6.3"></script>
-  <script src="./src/sensors.js?v=0.6.3"></script>
-  <script src="./src/trip-recorder.js?v=0.6.3"></script>
-  <script src="./src/costs.js?v=0.6.3"></script>
-  <script src="./src/mechanic-mode.js?v=0.6.3"></script>
-  <script src="./src/keep-awake.js?v=0.6.3"></script>
-  <script src="./app.js?v=0.6.3"></script>
+  <script src="./src/dtc-db.js?v=0.6.4"></script>
+  <script src="./src/diag-engine.js?v=0.6.4"></script>
+  <script src="./src/sensors.js?v=0.6.4"></script>
+  <script src="./src/trip-recorder.js?v=0.6.4"></script>
+  <script src="./src/costs.js?v=0.6.4"></script>
+  <script src="./src/mechanic-mode.js?v=0.6.4"></script>
+  <script src="./src/keep-awake.js?v=0.6.4"></script>
+  <script src="./app.js?v=0.6.4"></script>
 </body>
 </html>

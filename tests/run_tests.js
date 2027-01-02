@@ -419,6 +419,59 @@ async function main() {
     const long = trip(rep(100));
     ok(fact(long, "لم تظهر سخونة") && !fact(long, "غير حاسم") && fact(long, "لا يثبت وحده أن المضخة تعمل"), "رحلة طويلة: لم تظهر سخونة، ولا يُقال إن المضخة سليمة");
 
+    // الدعسة والمطلوبة والفعلية، والوضع السريع (v0.6.4)
+    {
+      const session = async (overrides, opts) => {
+        const link = new Engine.SimEscape2007Link("issues");
+        link.speedKmh = 40;
+        link.simOverrides = overrides;
+        await link.connect();
+        const elm = new Engine.Elm327Session(link);
+        await elm.init();
+        link.sent.length = 0;
+        const s = new Trips.TripSession(elm, Object.assign({ samplePauseMs: 0, codeEverySec: 0, maxSamples: 3 }, opts));
+        return { rec: await s.run(), samples: s.samples, sent: link.sent, elm, link };
+      };
+      const full = await session({ pedalPct: 60, throttleCmdPct: 20, throttlePct: 0 }, {});
+      const fv = full.samples[0].values;
+      ok(Math.round(fv.pedal) === 60 && Math.round(fv.pedal_e) === 60 && Math.round(fv.throttle_cmd) === 20 && fv.throttle === 0, "الدعسة والمطلوبة والفعلية تُقرأ، والصفر قراءة صحيحة");
+      ok(/Accelerator pedal D \(%\),Accelerator pedal E \(%\),Commanded throttle \(%\),Throttle \(%\)/.test(full.rec.dataCsv), "أعمدة الدعسة والمطلوبة في CSV");
+      ok(/أدنى حد تفريغ: .*الدعسة 60\.0 %.*المطلوبة 20\.0 %.*الفعلية 0\.0 %/.test(full.rec.reportText) && !full.rec.loadWarnings.some((x) => x.includes("ثروتل")), "اللحظات المهمة تعرض الثلاثة بلا حكم");
+
+      const none = await session({ noThrottlePids: true }, {});
+      ok(none.samples[0].values.pedal === null && /المطلوبة \(%\): غير مدعوم/.test(none.rec.reportText) && none.sent.filter((x) => x.cmd === "014C").length === 1, "غير المدعوم يُسأل مرة ويُكتب غير مدعوم لا صفراً");
+
+      const fast = await session({ modDeltaV: 0.1, disLimA: 5 }, { fast: true, codeEverySec: undefined });
+      const keys = Object.keys(fast.samples[1].values).filter((k) => fast.samples[1].values[k] !== null).sort().join();
+      ok(keys === "dis_lim,mod_delta,pack_v,pedal,rpm,speed_kmh,speed_mph,throttle,throttle_cmd", "الوضع السريع يقرأ المطلوب وحده");
+      const reads = (r) => r.sent.filter((x) => x.cmd === "22A911").length;
+      ok(reads(fast) === 5 && fast.rec.events.filter((e) => e.type === "full_reading" && e.nearValues.includes("شحن البطارية")).length === 2, "قراءة كاملة قبل التسجيل السريع وبعده");
+      ok(warned(fast.rec, "فلا يُعرف أتفسّره برودة") && !fact(fast.rec, "75°C") && fact(fast.rec, "خلوّ التقرير منها ليس سلامة"), "الوضع السريع لا يحكم بما لم يقرأ");
+      ok(/أدنى 12V: لم يُطلب في الوضع السريع/.test(fast.rec.reportText) && /تسجيل سريع/.test(fast.rec.reportText), "التقرير يذكر الوضع السريع وما لم يُطلب");
+      ok(fast.sent.concat(full.sent).every((x) => x.cmd.startsWith("AT") || Engine.checkCommand(x.cmd) === x.cmd), "كل الطلبات قراءة فقط");
+
+      const parkedCheck = await session({}, {});
+      parkedCheck.link.speedKmh = 0;
+      let n = 0;
+      const realQuery = parkedCheck.elm.query.bind(parkedCheck.elm);
+      parkedCheck.elm.query = (req, ms) => {
+        if (req === "0149") parkedCheck.link.simOverrides.pedalPct = n++ % 2 ? 80 : 15;
+        return realQuery(req, ms);
+      };
+      const good = Trips.throttleCheckText(await Trips.checkThrottleReadings(parkedCheck.elm, { maxRounds: 3 }));
+      ok(/دعسة البنزين: تجيب، من 14\.9% إلى 80\.0%/.test(good) && /المطلوبة: تجيب/.test(good), "الفحص واقفاً يبيّن أن القراءة تتبع القدم");
+      parkedCheck.link.simOverrides = { noThrottlePids: true };
+      parkedCheck.elm.query = realQuery;
+      ok(/دعسة البنزين: غير مدعومة/.test(Trips.throttleCheckText(await Trips.checkThrottleReadings(parkedCheck.elm, { maxRounds: 3 }))), "الفحص يذكر غير المدعوم");
+      for (const [set, msg] of [[() => (parkedCheck.link.speedKmh = 20), "تتحرك"], [() => (parkedCheck.link.simOverrides = { speedReply: "NO DATA" }), "السرعة غير مقروءة"]]) {
+        set();
+        const err = await Trips.checkThrottleReadings(parkedCheck.elm, { maxRounds: 1 }).then(() => "", (e) => e.message);
+        ok(err.includes(msg), `فحص الدعسة يُمنع: ${msg}`);
+      }
+      const at = (pedal, throttle) => ({ pedal, throttle, throttle_cmd: 12, dis_lim: 60 });
+      ok(/القدم مرفوعة \(تقديراً\): الثانية 20 .*الفعلية 45\.0 %/.test(trip([at(15, 12), at(70, 60), at(16, 45)]).reportText), "يُبرز ثروتلاً مفتوحاً والقدم مرفوعة");
+    }
+
     // فجوات التسجيل: لا تُحسب فيها مسافة ولا وقود، وتُكتب في التقرير
     {
       const withGap = (extra) =>

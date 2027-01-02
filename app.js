@@ -1,7 +1,7 @@
 "use strict";
 
 /**
- * واجهة تطبيق كراجي — فورد إسكيب الهجينة (2005-2008) — الإصدار v0.6.3
+ * واجهة تطبيق كراجي — فورد إسكيب الهجينة (2005-2008) — الإصدار v0.6.4
  * تدير الاتصال المستمر بقطعة KONNWEI KW906، الفحص الشامل، تسجيل الرحلات والتشخيص الحركي أثناء السير،
  * الحساسات الحية، سجل المصاريف والوقود وتذكير الزيت بالدينار الأردني، وحفظ التحذيرات الخطيرة لكل سيارة.
  */
@@ -3025,6 +3025,10 @@
     }
     el("trip-live-dist").textContent = `المسافة: ${upd.distanceMi.toFixed(2)} ميل (${upd.distanceKm.toFixed(2)} كم)`;
 
+    const shown = (x) => (typeof x === "number" ? `${x.toFixed(0)}%` : "غير مقروء");
+    const pedal = v.pedal !== null ? v.pedal : v.pedal_e;
+    el("trip-live-throttle").textContent = `الدعسة ${shown(pedal)} | الثروتل: المطلوبة ${shown(v.throttle_cmd)}، الفعلية ${shown(v.throttle)}`;
+
     el("trip-live-delta").textContent =
       v.mod_delta !== null ? `${v.mod_delta.toFixed(2)} V` : "غير مقروء";
     const socStr = v.soc !== null ? `${v.soc.toFixed(1)}%` : "—";
@@ -3052,6 +3056,15 @@
     } else {
       el("trip-live-trim").textContent = "— %";
     }
+
+    if (upd.fast) {
+      el("trip-live-soc").textContent = `الجهد: ${pvStr} | الشحن لا يُطلب في الوضع السريع`;
+      el("trip-live-limits").textContent = `${disStr} A`;
+      el("trip-live-engine").textContent = rpmStr;
+      for (const id of ["trip-live-btemp", "trip-live-mect", "trip-live-aux", "trip-live-trim"]) {
+        el(id).textContent = "لا يُطلب في الوضع السريع";
+      }
+    }
   }
 
   function recordPersistentWarningsFromTrip(tripRec) {
@@ -3077,6 +3090,50 @@
     }
   }
 
+  // إن لم يكن متصلاً بعد، نتصل بقطعة KONNWEI تلقائياً دون الحاجة للرجوع للرئيسية!
+  async function ensureTripConnection(toast) {
+    if (appState.connected && appState.elm) return true;
+    if (!navigator.bluetooth) {
+      alert("افتح الرابط في متصفح Bluefy على الآيفون للاتصال بقطعة KONNWEI، أو جرّب زر محاكي الرحلة من شاشة (المزيد ...).");
+      return false;
+    }
+    toast.textContent = "جاري الاتصال بقطعة KONNWEI...";
+    await startSession(createKonnweiLink(), false);
+    if (appState.connected && appState.elm) return true;
+    toast.textContent = "لم يكتمل الاتصال بالقطعة؛ أعد المحاولة.";
+    return false;
+  }
+
+  async function runThrottleCheck() {
+    const out = el("throttle-check-status");
+    if (appState.activeTripSession || appState.busy) {
+      out.textContent = "انتظر انتهاء العملية الجارية ثم أعد الفحص.";
+      return;
+    }
+    acquireWakeLock();
+    el("btn-throttle-check").disabled = true;
+    try {
+      if (!(await ensureTripConnection(out))) return;
+      appState.busy = true;
+      stopSensorsLive();
+      if (appState.sensorsLoop) await appState.sensorsLoop;
+      out.textContent = "جاري سؤال السيارة...";
+      const res = await Trips.checkThrottleReadings(appState.elm, {
+        onReady: () => {
+          out.textContent = "الآن: دس دعسة البنزين ببطء إلى آخرها ثم ارفع، وكرر حتى تظهر النتيجة (نحو 15 ثانية).";
+        }
+      });
+      const sim = appState.elm.link instanceof Engine.SimEscape2007Link ? "محاكي، وليست سيارتك:\n" : "";
+      out.textContent = sim + Trips.throttleCheckText(res);
+    } catch (err) {
+      out.textContent = err.message || String(err);
+    } finally {
+      appState.busy = false;
+      el("btn-throttle-check").disabled = false;
+      releaseWakeLock();
+    }
+  }
+
   async function startTripRecording(opts = {}) {
     const setupToast = el("trip-setup-toast");
     if (appState.activeTripSession) {
@@ -3094,22 +3151,11 @@
     if (setupToast) setupToast.textContent = "";
     acquireWakeLock(); // قبل الاتصال، وما زالت لمسة الزر نافذة
 
-    // إن لم يكن متصلاً بعد، نتصل بقطعة KONNWEI تلقائياً دون الحاجة للرجوع للرئيسية!
-    if (!appState.connected || !appState.elm) {
-      if (!navigator.bluetooth) {
-        alert("افتح الرابط في متصفح Bluefy على الآيفون للاتصال بقطعة KONNWEI، أو جرّب زر محاكي الرحلة من شاشة (المزيد ...).");
-        return;
-      }
-      if (setupToast) setupToast.textContent = "جاري الاتصال بقطعة KONNWEI لبدء تسجيل الرحلة مباشرة...";
-      await startSession(createKonnweiLink(), false);
-      if (!appState.connected || !appState.elm) {
-        if (setupToast) setupToast.textContent = "لم يكتمل الاتصال بالقطعة؛ أعد المحاولة.";
-        return;
-      }
-    }
+    if (!(await ensureTripConnection(setupToast))) return;
 
     const modeVal = opts.forceMode || el("select-trip-mode").value;
     const watchParked = modeVal === "watch";
+    const fast = modeVal === "fast";
     const note = opts.forceNote !== undefined ? opts.forceNote : el("input-trip-note").value;
 
     appState.busy = true;
@@ -3126,10 +3172,13 @@
       el("btn-trip-stop").textContent = "إيقاف التسجيل وإصدار التقرير التشخيصي";
       el("trip-live-toast").textContent = "جاري قراءة أكواد البداية وتجهيز العينات الحية...";
       el("trip-live-events-count").textContent = "العلامات والأحداث: 0";
+      el("trip-live-meta").textContent = "0 عينة | 0 ث";
+      el("trip-live-throttle").textContent = "الدعسة والثروتل: لم تُقرأ بعد";
 
       const session = new Trips.TripSession(appState.elm, {
         note,
         watchParked,
+        fast,
         codeEverySec: opts.codeEverySec,
         samplePauseMs: opts.samplePauseMs,
         maxSamples: opts.maxSamples || 0,
@@ -3335,6 +3384,7 @@
     });
 
     el("btn-trip-start").addEventListener("click", () => startTripRecording());
+    el("btn-throttle-check").addEventListener("click", runThrottleCheck);
 
     el("btn-trip-marker").addEventListener("click", () => {
       if (!appState.activeTripSession) return;
