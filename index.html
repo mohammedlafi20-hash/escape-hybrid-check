@@ -17,7 +17,7 @@
     href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="./index.css?v=0.6.2" />
+  <link rel="stylesheet" href="./index.css?v=0.6.3" />
 </head>
 <body>
   <!-- شريط التحذير الخطير المحفوظ لكل سيارة (يظهر في كل الصفحات ولا يزول إلا بعد الإصلاح) -->
@@ -41,7 +41,7 @@
     <div class="topbar-inner">
       <div class="app-brand">
         <h1>كراجي — فورد إسكيب الهجينة</h1>
-        <span class="app-brand-sub">إصدار v0.6.2 (وضع الميكانيكي المقفل)</span>
+        <span class="app-brand-sub">إصدار v0.6.3 (وضع الميكانيكي المقفل)</span>
       </div>
       <div class="topbar-actions">
         <span id="conn-badge" class="status-badge">غير متصل</span>
@@ -334,6 +334,15 @@
           </p>
         </div>
 
+        <details class="mechanic-details">
+          <summary>فحص بقاء الشاشة مضاءة</summary>
+          <p class="muted-note">
+            انطفاء الشاشة يوقف التسجيل. والسيارة واقفة، اجعل القفل التلقائي 30 ثانية من إعدادات الآيفون، ثم اضغط الزر ولا تلمس الهاتف.
+          </p>
+          <button id="btn-awake-test" type="button" class="btn btn-secondary btn-sm">افحص الشاشة (75 ثانية)</button>
+          <div id="awake-test-status" class="toast-line" role="status"></div>
+        </details>
+
         <div class="form-grid-2">
           <label class="field-group">
             <span class="field-label">وضع الفحص المتصل</span>
@@ -368,6 +377,7 @@
           <h2 id="trip-live-headline">جاري التسجيل الفعلي...</h2>
           <span id="trip-live-meta" class="status-badge ok">0 عينة | 0 ث</span>
         </div>
+        <p id="trip-awake-status" class="error-line hidden" role="alert"></p>
 
         <div class="trip-big-grid">
           <div class="trip-big-tile">
@@ -1066,12 +1076,13 @@
     </div>
   </nav>
 
-  <script src="./src/dtc-db.js?v=0.6.2"></script>
-  <script src="./src/diag-engine.js?v=0.6.2"></script>
-  <script src="./src/sensors.js?v=0.6.2"></script>
-  <script src="./src/trip-recorder.js?v=0.6.2"></script>
-  <script src="./src/costs.js?v=0.6.2"></script>
-  <script src="./src/mechanic-mode.js?v=0.6.2"></script>
-  <script src="./app.js?v=0.6.2"></script>
+  <script src="./src/dtc-db.js?v=0.6.3"></script>
+  <script src="./src/diag-engine.js?v=0.6.3"></script>
+  <script src="./src/sensors.js?v=0.6.3"></script>
+  <script src="./src/trip-recorder.js?v=0.6.3"></script>
+  <script src="./src/costs.js?v=0.6.3"></script>
+  <script src="./src/mechanic-mode.js?v=0.6.3"></script>
+  <script src="./src/keep-awake.js?v=0.6.3"></script>
+  <script src="./app.js?v=0.6.3"></script>
 </body>
 </html>

@@ -302,11 +302,11 @@ async function main() {
     note: "اختبار طلوع تحت الحمل",
     codeEverySec: 120,
     samplePauseMs: 0,
-    maxSamples: 22,
+    maxSamples: 45,
     nowFn: () => fakeNowMs,
     onUpdate: (upd) => {
-      // كل عينة تقدم الزمن 25 ثانية (22 عينة = 525 ثانية > 8 دقائق دوران محرك)
-      fakeNowMs += 25 * 1000;
+      // كل عينة تقدم الزمن 12 ثانية (45 عينة = 528 ثانية > 8 دقائق دوران محرك)
+      fakeNowMs += 12 * 1000;
       if (upd.samplesCount === 4) {
         tripSess.addMarker("شعرت بضعف عزم في الطلوع");
         // قفزة تباعد مجموعات البطارية إلى 1.95V وهبوط التفريغ إلى 4A وسخونة MECS إلى 70C وظهور كود جديد على 7E1 (P0A7E)
@@ -319,7 +319,7 @@ async function main() {
   });
 
   const completedTrip = await tripSess.run();
-  ok(completedTrip.samplesCount === 22, "اكتمال تسجيل 22 عينة أثناء السير");
+  ok(completedTrip.samplesCount === 45, "اكتمال تسجيل 45 عينة أثناء السير");
   ok(completedTrip.distanceMi > 5 && completedTrip.engineKmPerL > 8, "حساب المسافة بالميل واستهلاك المحرك للوقود MPG/كم-لتر");
   ok(completedTrip.markersCount === 1, "تسجيل علامة السائق اللحظية أثناء الرحلة");
   ok(
@@ -419,6 +419,25 @@ async function main() {
     const long = trip(rep(100));
     ok(fact(long, "لم تظهر سخونة") && !fact(long, "غير حاسم") && fact(long, "لا يثبت وحده أن المضخة تعمل"), "رحلة طويلة: لم تظهر سخونة، ولا يُقال إن المضخة سليمة");
 
+    // فجوات التسجيل: لا تُحسب فيها مسافة ولا وقود، وتُكتب في التقرير
+    {
+      const withGap = (extra) =>
+        Trips.buildCompletedTripRecord(Object.assign({
+          startedIso: "-", endedIso: "-", durationSec: 49, car: { summary: "", maskedVin: "" }, note: "", watchParked: false,
+          samples: [0, 3, 6, 46, 49].map((t, i) => ({
+            n: i + 1, t, clock: "00:00:00", values: Object.assign({}, base, { lambda: null, speed_mph: 31, total_trim: 0 })
+          })),
+          events: [], markersCount: 0, distanceKm: 0.1, engineFuelLitres: 0, usedIdealLambda: true, engineRunSeconds: 9,
+          startCodesResult: null, endCodesResult: null, endCodesNote: "", rawCsv: ""
+        }, extra));
+      const one = withGap({});
+      ok(warned(one, "انقطعت القراءات 40 ثانية من 49 في فجوة واحدة (من الثانية 6 إلى 46)"), "الفجوة تُكتب في التقرير بوقتها");
+      ok(fact(one, "والمسافة 0.13 كم"), "مسافة الفجوة لا تُحسب (9 ثوان على 50 كم/س)");
+      ok(one.reportText.includes("خارج الفجوات"), "المسافة توصف بأنها خارج الفجوات");
+      ok(warned(withGap({ loopEndSec: 80 }), "فجوات"), "فجوة في آخر عينة تُكشف أيضاً");
+      ok(!warned(long, "انقطعت القراءات"), "لا فجوة في تسجيل متصل");
+    }
+
     // 12 فولت
     ok(!warned(trip(rep(5).concat(rep(2, { aux_v: 12.4 }), rep(5))), "12V"), "هبطة 12V عابرة في عينتين لا تنبّه");
     ok(trip(rep(5).concat(rep(3, { aux_v: 12.9 }))).loadWarnings.some((x) => x.includes("12.90")), "12.9V في ثلاث عينات متتالية: تنبيه");
@@ -487,6 +506,81 @@ async function main() {
     "غياب «المعلّق» لا يُعدّ دليلاً على قدم الكود"
   );
 
+  // إبقاء الشاشة مضاءة: التجديد بعد الإسقاط، والرفض الظاهر، وفحص الشاشة
+  {
+    const { METHOD_KEY, createKeepAwake } = require("../src/keep-awake.js");
+    const env = ({ refuse = false, bluefy = false, noLock = false } = {}) => {
+      const doc = new EventTarget();
+      doc.visibilityState = "visible";
+      const e = { doc, refuse, locks: [], dim: [], map: new Map(), now: 0 };
+      e.show = (state) => {
+        doc.visibilityState = state;
+        if (state === "hidden") for (const l of e.locks) if (!l.released) l.drop();
+        doc.dispatchEvent(new Event("visibilitychange"));
+      };
+      const nav = {};
+      if (!noLock) {
+        nav.wakeLock = {
+          request: async () => {
+            if (e.refuse) throw new Error("NotAllowedError");
+            const s = new EventTarget();
+            s.released = false;
+            s.drop = () => {
+              s.released = true;
+              s.dispatchEvent(new Event("release"));
+            };
+            s.release = async () => s.drop();
+            e.locks.push(s);
+            return s;
+          }
+        };
+      }
+      // وعد لا يكتمل: لا يجوز أن يوقف بدء الرحلة
+      if (bluefy) nav.bluetooth = { setScreenDimEnabled: (v) => (e.dim.push(v), new Promise(() => {})) };
+      e.keep = createKeepAwake({
+        nav, doc, nowFn: () => e.now,
+        storage: { getItem: (k) => (e.map.has(k) ? e.map.get(k) : null), setItem: (k, v) => e.map.set(k, v) }
+      });
+      return e;
+    };
+    const settle = () => new Promise((r) => setTimeout(r, 0));
+
+    const a = env();
+    await a.keep.on();
+    a.show("hidden");
+    ok(a.keep.status() !== "held", "إسقاط النظام للطلب يُعرف ولا يُظن قائماً");
+    a.show("visible");
+    await settle();
+    ok(a.keep.status() === "held" && a.locks.length === 2, "العودة إلى الصفحة تجدد الطلب");
+    await a.keep.on();
+    ok(a.locks.length === 2, "لا طلب ثانياً والأول قائم");
+    await a.keep.off();
+    a.show("visible");
+    await settle();
+    ok(a.keep.status() === "off" && a.locks.every((l) => l.released) && a.locks.length === 2, "بعد انتهاء الرحلة يُترك الطلب ولا يُجدد");
+
+    const b = env({ refuse: true });
+    await b.keep.on();
+    ok(b.keep.status() === "refused", "الرفض ظاهر لا صامت");
+    b.refuse = false;
+    b.doc.dispatchEvent(new Event("click"));
+    await settle();
+    ok(b.keep.status() === "held", "اللمسة التالية تعيد الطلب بعد الرفض");
+
+    const c = env({ noLock: true, bluefy: true });
+    await c.keep.on();
+    ok(c.keep.status() === "tried" && c.dim.join() === "true", "أمر Bluefy يُرسل ولا يُدّعى أثره، ولا يُنتظر رده");
+    await c.keep.off();
+    const t = c.keep.runTest({ seconds: 75 });
+    c.show("hidden");
+    const res = await t;
+    ok(!res.stayedOn && res.switched && c.map.get(METHOD_KEY) === "false", "انطفاء الشاشة في الفحص يبدّل طريقة Bluefy");
+    c.show("visible");
+    c.dim.length = 0;
+    await c.keep.on();
+    ok(c.dim.join() === "false", "الطريقة المبدّلة محفوظة وتُستعمل بعدها");
+  }
+
   // وضع الميكانيكي المقفل وسجل التدقيق (v0.6)
   await runMechanicTests(ok);
 
@@ -502,6 +596,7 @@ async function main() {
     "src/diag-engine.js",
     "src/sensors.js",
     "src/trip-recorder.js",
+    "src/keep-awake.js",
     "src/costs.js",
     "src/mechanic-mode.js",
     "tests/run_tests.js",
@@ -524,7 +619,7 @@ async function main() {
   const missingIds = [...usedIds].filter((id) => !htmlIds.includes(id));
   ok(missingIds.length === 0, `معرّفات يستعملها app.js وليست في index.html: ${missingIds.join(", ")}`);
   const versions = [...html.matchAll(/\.(?:css|js)\?v=([\d.]+)"/g)].map((m) => m[1]);
-  ok(versions.length === 8 && versions.every((v) => v === Engine.APP_VERSION), "كسر الكاش في كل ملف يطابق APP_VERSION");
+  ok(versions.length === 9 && versions.every((v) => v === Engine.APP_VERSION), "كسر الكاش في كل ملف يطابق APP_VERSION");
 
   console.log(`DOM IDs: ${htmlIds.length}`);
   console.log(`ALL ${checks} CHECKS PASSED (0 failed)`);

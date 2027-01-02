@@ -1,7 +1,7 @@
 "use strict";
 
 /**
- * واجهة تطبيق كراجي — فورد إسكيب الهجينة (2005-2008) — الإصدار v0.6.2
+ * واجهة تطبيق كراجي — فورد إسكيب الهجينة (2005-2008) — الإصدار v0.6.3
  * تدير الاتصال المستمر بقطعة KONNWEI KW906، الفحص الشامل، تسجيل الرحلات والتشخيص الحركي أثناء السير،
  * الحساسات الحية، سجل المصاريف والوقود وتذكير الزيت بالدينار الأردني، وحفظ التحذيرات الخطيرة لكل سيارة.
  */
@@ -26,7 +26,6 @@
     elm: null,
     connected: false,
     busy: false,
-    wakeLock: null,
     activeCarKey: "car_default",
     lastScan: null,
     lastSensorRound: null,
@@ -208,21 +207,50 @@
     }
   }
 
-  async function acquireWakeLock() {
-    try {
-      if ("wakeLock" in navigator && !appState.wakeLock) {
-        appState.wakeLock = await navigator.wakeLock.request("screen");
-      }
-    } catch (_) {}
+  const keepAwake = window.FordKeepAwake.createKeepAwake({
+    nav: navigator,
+    doc: document,
+    storage: localStorage,
+    onChange: renderAwakeStatus
+  });
+
+  // لا يُنتظر الطلب حتى لا يؤخر الفحص، وليقع داخل لمسة الزر كما يشترط بعض نسخ WebKit
+  function acquireWakeLock() {
+    keepAwake.on();
   }
 
-  async function releaseWakeLock() {
-    try {
-      if (appState.wakeLock) {
-        await appState.wakeLock.release();
-        appState.wakeLock = null;
+  function releaseWakeLock() {
+    keepAwake.off();
+  }
+
+  function renderAwakeStatus() {
+    const text = {
+      held: "",
+      tried: "لم يقبل الهاتف الطلب القياسي لإبقاء الشاشة مضاءة، واستُعمل أمر Bluefy ولا يُعلم أثره. راقب الشاشة قبل أن تتحرك.",
+      refused: "رفض الهاتف إبقاء الشاشة مضاءة، وقد تنطفئ فينقطع التسجيل. والسيارة واقفة: أوقف وضع الطاقة المنخفضة، واجعل القفل التلقائي «أبداً»."
+    }[keepAwake.status()];
+    el("trip-awake-status").textContent = text || "";
+    el("trip-awake-status").classList.toggle("hidden", !text);
+  }
+
+  async function runAwakeTest() {
+    const out = el("awake-test-status");
+    if (appState.activeTripSession || appState.busy) {
+      out.textContent = "انتظر انتهاء العملية الجارية ثم أعد الفحص.";
+      return;
+    }
+    el("btn-awake-test").disabled = true;
+    const res = await keepAwake.runTest({
+      onTick: (left) => {
+        out.textContent = `لا تلمس الهاتف... بقي ${left} ثانية.`;
       }
-    } catch (_) {}
+    });
+    el("btn-awake-test").disabled = false;
+    out.textContent = res.stayedOn
+      ? "بقيت الشاشة مضاءة 75 ثانية. يُعتدّ بهذا إن كان القفل التلقائي دقيقة أو أقل."
+      : res.switched
+        ? "انطفأت الشاشة أو غادرتَ الصفحة. بُدّلت طريقة Bluefy، فأعد الفحص مرة. فإن انطفأت ثانية فاجعل القفل التلقائي «أبداً» أثناء الرحلة."
+        : "انطفأت الشاشة أو غادرتَ الصفحة. اجعل القفل التلقائي «أبداً» أثناء الرحلة.";
   }
 
   // ---- التنقل بين التبويبات ----
@@ -860,7 +888,7 @@
     if (appState.busy) return;
     appState.busy = true;
     mech.lock("أُقفل وضع الميكانيكي لبدء اتصال جديد.");
-    await acquireWakeLock();
+    acquireWakeLock();
 
     try {
       if (appState.link) {
@@ -900,7 +928,7 @@
       appState.link = null;
       appState.elm = null;
       renderConnectionState();
-      await releaseWakeLock();
+      releaseWakeLock();
     } finally {
       appState.busy = false;
       setProgress("");
@@ -943,7 +971,7 @@
     }
 
     appState.busy = true;
-    await acquireWakeLock();
+    acquireWakeLock();
     try {
       const rec = currentCarRecord();
       const scan = await Engine.performFullScan(appState.elm, {
@@ -1007,7 +1035,7 @@
     appState.connected = false;
     appState.link = null;
     appState.elm = null;
-    await releaseWakeLock();
+    releaseWakeLock();
     renderConnectionState();
   }
 
@@ -1185,7 +1213,7 @@
     appState.liveSensorsActive = true;
     appState.liveSensorsStartedAt = Date.now();
     el("sensors-toast").textContent = "";
-    await acquireWakeLock();
+    acquireWakeLock();
     setSensorsLiveUi(true, "تحديث حي نشط", "ok");
 
     let loopDone;
@@ -2839,7 +2867,7 @@
     try {
       stopSensorsLive();
       if (appState.sensorsLoop) await appState.sensorsLoop;
-      await acquireWakeLock();
+      acquireWakeLock();
       const rec = currentCarRecord();
       await work({
         isTripActive: () => Boolean(appState.activeTripSession),
@@ -2945,6 +2973,7 @@
     el("btn-mech-execute").addEventListener("click", executeMechanicClear);
     el("btn-mech-cancel").addEventListener("click", dropMechPlan);
     el("btn-mech-after").addEventListener("click", runAfterRepairCheck);
+    el("btn-awake-test").addEventListener("click", runAwakeTest);
 
     el("btn-mech-pin-save").addEventListener(
       "click",
@@ -3063,6 +3092,7 @@
 
     stopSensorsLive();
     if (setupToast) setupToast.textContent = "";
+    acquireWakeLock(); // قبل الاتصال، وما زالت لمسة الزر نافذة
 
     // إن لم يكن متصلاً بعد، نتصل بقطعة KONNWEI تلقائياً دون الحاجة للرجوع للرئيسية!
     if (!appState.connected || !appState.elm) {
@@ -3084,7 +3114,7 @@
 
     appState.busy = true;
     try {
-      await acquireWakeLock();
+      acquireWakeLock();
 
       el("trip-status-badge").className = "status-badge ok";
       el("trip-status-badge").textContent = watchParked ? "مراقبة نشطة" : "يسجّل أثناء السير";
@@ -3141,7 +3171,7 @@
       el("trip-active-card").classList.add("hidden");
       el("trip-status-badge").className = "status-badge";
       el("trip-status-badge").textContent = "جاهز للتسجيل";
-      await releaseWakeLock();
+      releaseWakeLock();
     }
   }
 

@@ -35,6 +35,7 @@
     BATT_HOT: 50,
     BATT_VERY_HOT: 60,
     TEMP_SPREAD: 10,
+    GAP_SEC: 15, // العينة نحو 3 ثوان، ومع فحص الأكواد نحو 7؛ وما طال عن هذا فجوة
     SHORT_TRIP_SEC: 900, // دون ربع ساعة لا تُختبر البطارية ولا التبريد اختباراً يُبنى عليه
     BATT_COLD: 25,
     LIMIT_LOW: 30, // حد التيار المنخفض (الأصل ~56-69A في البطارية الدافئة المعتدلة)
@@ -200,6 +201,7 @@
   }
 
   async function readOneTripSample(elm, supportedSet, elapsedSec, sampleNum) {
+    const clock = clockStr(); // وقت بدء العينة، كي يوافق عمود time_s ولو توقفت القراءة في وسطها
     const v = {};
     for (const col of TRIP_COLUMNS) v[col.key] = null;
 
@@ -314,7 +316,7 @@
     return {
       n: sampleNum,
       t: Number(elapsedSec.toFixed(2)),
-      clock: clockStr(),
+      clock,
       values: v
     };
   }
@@ -326,7 +328,25 @@
     return (v.maf * dt) / (14.7 * lam * 745.0);
   }
 
-  const sampleGap = (prev, cur) => Math.max(0, Math.min(30, cur.t - prev.t));
+  /**
+   * الزمن المحسوب بين عينتين. الفجوة الطويلة (شاشة انطفأت أو اتصال انقطع) لا تُحسب فيها
+   * مسافة ولا وقود ولا دوران، لأن سرعة ما بعدها لا تدل على ما وقع فيها.
+   */
+  function sampleGap(prev, cur) {
+    const dt = Math.max(0, cur.t - prev.t);
+    return dt > LIMITS.GAP_SEC ? 0 : dt;
+  }
+
+  // endT: لحظة انتهاء التسجيل، لكشف فجوة وقعت في آخر عينة
+  function findGaps(samples, endT) {
+    const marks = samples.map((s) => s.t);
+    if (typeof endT === "number") marks.push(endT);
+    const gaps = [];
+    for (let i = 1; i < marks.length; i++) {
+      if (marks[i] - marks[i - 1] > LIMITS.GAP_SEC) gaps.push({ from: marks[i - 1], to: marks[i] });
+    }
+    return gaps;
+  }
 
   /**
    * أدنى قراءة 12V في تتابع لا يقل عن AUX_REPEAT عينات تحت الحد. لا يُحتسب ما قبل أول دوران أو حركة،
@@ -672,7 +692,7 @@
 
             // تكامل المسافة واستهلاك الوقود وزمن دوران المحرك بين العينات المتتالية
             if (prevSampleTimeSec !== null) {
-              const dt = Math.max(0, Math.min(30, sample.t - prevSampleTimeSec));
+              const dt = sampleGap({ t: prevSampleTimeSec }, sample);
               const spdKmh = sample.values.speed_kmh;
               if (typeof spdKmh === "number" && spdKmh > 0) {
                 this.distanceKm += (spdKmh * dt) / 3600.0;
@@ -683,6 +703,14 @@
                 if (sample.values.maf > 0 && sample.values.lambda === null) this.usedIdealLambda = true;
                 this.engineFuelLitres += fuelLitres(sample.values, dt);
               }
+            }
+            const gap = prevSampleTimeSec === null ? 0 : sample.t - prevSampleTimeSec;
+            if (gap > LIMITS.GAP_SEC) {
+              this._pushEvent(
+                sample.t,
+                "gap",
+                `انقطعت القراءات نحو ${Math.round(gap)} ثانية (انطفأت الشاشة، أو غادرتَ Bluefy، أو تأخر رد القطعة)`
+              );
             }
             prevSampleTimeSec = sample.t;
 
@@ -744,6 +772,8 @@
         );
       }
 
+      const loopEndSec = this.elapsedSec();
+
       // 3. قراءة أكواد نهاية الرحلة (مع إصلاح Karaji #6: الضغطة الثانية لا تضيع السبب بصمت)
       if (this.lostConnection) {
         this.endCodesNote = "تعذرت قراءة أكواد نهاية الرحلة بسبب انقطاع اتصال البلوتوث.";
@@ -782,6 +812,7 @@
         engineFuelLitres: this.engineFuelLitres,
         usedIdealLambda: this.usedIdealLambda,
         lambdaSupported: this.lambdaSupported,
+        loopEndSec,
         engineRunSeconds: this.engineRunSeconds,
         startCodesResult: this.startCodesResult,
         endCodesResult: this.endCodesResult,
@@ -808,6 +839,7 @@
       engineFuelLitres,
       usedIdealLambda,
       lambdaSupported = null,
+      loopEndSec = null,
       engineRunSeconds,
       startCodesResult,
       endCodesResult,
@@ -942,6 +974,16 @@
     const plainFacts = [];
     const persistentHeatWarnings = []; // تُحفظ في الهاتف إن تجاوزت MECS 65°C أو البطارية 60°C
 
+    const gaps = findGaps(samples, loopEndSec);
+    const gapSec = gaps.reduce((sum, g) => sum + g.to - g.from, 0);
+    if (gaps.length > 0) {
+      loadWarnings.push(
+        `انقطعت القراءات ${Math.round(gapSec)} ثانية من ${Math.round(durationSec)} في ${gaps.length === 1 ? "فجوة واحدة" : `${gaps.length} فجوات`} (${gaps
+          .map((g) => `من الثانية ${Math.round(g.from)} إلى ${Math.round(g.to)}`)
+          .join("، ")}). لا يُعرف ما وقع فيها، ولم تُحسب فيها مسافة ولا وقود. وآخر عينة قبل الفجوة قد تجمع قراءات ما قبلها وما بعدها.`
+      );
+    }
+
     if (newCodesDuringTrip.length > 0) {
       for (const ev of newCodesDuringTrip) {
         urgentFindings.push(`${ev.detail} (عند الثانية ${ev.t} — ${ev.nearValues || "انظر سجل الأحداث"})`);
@@ -964,7 +1006,7 @@
     const socStat = colStats.soc;
 
     // ظروف تمنع أن يُستدل بالقراءات الهادئة على سلامة قطعة
-    const shortTrip = durationSec < LIMITS.SHORT_TRIP_SEC;
+    const shortTrip = durationSec - gapSec < LIMITS.SHORT_TRIP_SEC;
     const coldBattery = btMin !== null && btMin < LIMITS.BATT_COLD;
     const tripLimits = [
       shortTrip ? `الرحلة قصيرة (نحو ${Math.max(1, Math.round(durationSec / 60))} د)` : "",
@@ -1200,7 +1242,7 @@
       `الوضع: ${watchParked ? "مراقبة متصلة أثناء الوقوف" : "تسجيل رحلة أثناء السير"} | المدة: ${Math.round(durationSec)} ثانية | العينات: ${samples.length} | العلامات: ${markersCount}`
     );
     reportLines.push(
-      `المسافة المقطوعة: ${distanceMi.toFixed(2)} ميل (${distanceKm.toFixed(2)} كم)` +
+      `${gaps.length > 0 ? "المسافة المقيسة خارج الفجوات" : "المسافة المقطوعة"}: ${distanceMi.toFixed(2)} ميل (${distanceKm.toFixed(2)} كم)` +
         (engineKmPerL ? ` | استهلاك المحرك التقديري: نحو ${engineKmPerL.toFixed(1)} كم/لتر (${engineMpg.toFixed(1)} MPG)` : "")
     );
     if (note) reportLines.push(`ملاحظة السائق: ${note}`);
